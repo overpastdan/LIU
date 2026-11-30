@@ -1,0 +1,8 @@
+--extra-index-url https://download.pytorch.org/whl/cu130
+torch==2.11.0+cu130
+numpy==2.3.5
+opencv-python==5.0.0.93
+spandrel==0.4.2
+spandrel_extra_arches==0.2.0
+safetensors==0.8.0
+scipy==1.17.1
