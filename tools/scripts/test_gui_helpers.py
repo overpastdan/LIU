@@ -187,12 +187,15 @@ class StyleChoiceTests(unittest.TestCase):
 
 class StepSettingsTests(unittest.TestCase):
     def test_new_switches_default_and_validate(self):
-        clean = helpers.clean_settings({"interpolate": "no", "lock_camera": True,
+        clean = helpers.clean_settings({"interpolate": "no", "dedup": "no", "lock_camera": True,
                                     "style_models": {"anime": "animevideo", "real": 5, "other": "x"}})
         self.assertTrue(clean["interpolate"])
+        self.assertTrue(clean["dedup"])
         self.assertTrue(clean["lock_camera"])
         self.assertEqual(clean["style_models"], {"anime": "animevideo"})
         self.assertFalse(helpers.clean_settings({"interpolate": False})["interpolate"])
+        self.assertFalse(helpers.clean_settings({"dedup": False})["dedup"])
+        self.assertIn("dedup", gui.HELP)
 
 
 class TutorialTests(unittest.TestCase):

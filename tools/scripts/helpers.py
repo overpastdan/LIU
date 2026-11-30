@@ -274,6 +274,7 @@ def clean_settings(raw, fps_default="240"):
         "more_open": raw["more_open"] if isinstance(raw.get("more_open"), bool) else False,
         "tutorial_seen": raw["tutorial_seen"] if isinstance(raw.get("tutorial_seen"), bool) else False,
         "interpolate": raw["interpolate"] if isinstance(raw.get("interpolate"), bool) else True,
+        "dedup": raw["dedup"] if isinstance(raw.get("dedup"), bool) else True,
         "lock_camera": raw["lock_camera"] if isinstance(raw.get("lock_camera"), bool) else False,
         "style_models": {k: v for k, v in (raw.get("style_models") or {}).items()
                          if k in ("anime", "real") and isinstance(v, str)} if isinstance(raw.get("style_models"), dict)

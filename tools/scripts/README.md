@@ -36,6 +36,7 @@ Frames are counted from 0 and `end` is not included. The output is `<out_prefix>
 
 - `UPSCALE`: `animevideo`, `realesrgan_x4plus` or `none`. The model must already be downloaded (the window does that).
 - `INTERPOLATE`: `1` (default) or `0` (keep the source frames and frame rate).
+- `DEDUP`: `1` (default, merge held drawings and camera-only pans for smoother anime/loop motion) or `0` (keep every source frame as-is).
 - `OUT_FPS` (default 240) and `RES` (output height, default 1440).
 - `ENCODES`: `10bit` (default), `8bit` or `both`.
 - `RETIME` (default 1): steady on-screen speed in loop mode. `0` keeps the original timing.

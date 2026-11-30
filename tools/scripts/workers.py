@@ -297,7 +297,8 @@ def run_job(events, token, cfg, ctl):
         env = dict(os.environ, UPSCALE=",".join(keys) if keys else "none", OUT_FPS=cfg["fps"],
                    RES=cfg["res"],
                    ENCODES=cfg["depth"],
-                   INTERPOLATE="1" if cfg["interp"] else "0")
+                   INTERPOLATE="1" if cfg["interp"] else "0",
+                   DEDUP="1" if cfg.get("dedup", True) else "0")
         if cfg["kind"] == "gif":
             env["SRC_FPS"] = "30"
         if locked_audio:

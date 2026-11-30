@@ -48,8 +48,11 @@ with CUDA), set the environment variable `SMOOTH_PYTHON` to its `python.exe`.
 1. Drop a video or GIF on the square, or click it to browse.
 2. Drag the blue S (start) and orange E (end) markers on the timeline, use the + and - buttons, or press
    "Find best loop point".
-3. Choose the settings: Style (Upscale: Anime or Real), Motion (Interpolate frames), Camera (lock zoom, pan and
-   shake), frames per second and colour quality. Every setting has a ? button that explains it.
+3. Choose the settings: Style (Upscale: Anime or Real), Motion (Interpolate frames + **Merge held frames**), Camera
+   (lock zoom, pan and shake), frames per second and colour quality. Every setting has a `?` button that explains it.
+   - **Merge held frames** is on by default for anime and loops: it detects repeated drawings (2s/3s) and camera-only
+     pans so RIFE interpolates continuously instead of stuttering on still frames. Untick it (or pass `DEDUP=0` on the
+     CLI) for live-action footage or when you want every original frame kept untouched.
 4. Choose the output name, folder and file type (MP4 or GIF), then press Render.
 
 The Tutorial button in the header walks through every part of the window. The Details box shows the full log.

@@ -111,6 +111,13 @@ HELP = {
                "source's own frame rate, with no frame making. The Smoothness setting is then not used.\n\n"
                "The interpolation model (about 24 MB, MIT licence) is downloaded once, the first time you render with "
                "it. You are asked first."),
+    "dedup": ("Merge held frames (anime dedup)",
+              "Use this if you want continuous motion and fewer still/stuttering frames — especially for anime and "
+              "loops.\n\n"
+              "Anime is often drawn on 2s or 3s (the same drawing repeated for 2-3 frames). With this on, LIU detects "
+              "repeated and camera-only frames and interpolates smoothly across them instead of holding still.\n\n"
+              "Leave it on for anime and cartoons. Turn it off for live-action footage or when you want every original "
+              "frame kept as-is."),
     "lock": ("Lock camera (zoom, pan and shake)",
              "Removes zoom, pan and camera shake by tracking the picture from frame to frame. The background stays "
              "still. Not for footage where the camera should move on purpose."),
@@ -177,6 +184,7 @@ class App(TutorialMixin, TimelineMixin):
         self.up_rb, self.fps_widgets = [], []
         self.loop_var = tk.BooleanVar(value=saved["loop"])
         self.interp_var = tk.BooleanVar(value=saved["interpolate"])
+        self.dedup_var = tk.BooleanVar(value=saved["dedup"])
         self.lock_var = tk.BooleanVar(value=saved["lock_camera"])
         self.s_var, self.e_var = tk.StringVar(value=""), tk.StringVar(value="")
         self.res_var = tk.StringVar(value=output_size_text(OUTPUT_HEIGHT, MAIN_MONITOR is not None))
@@ -382,18 +390,24 @@ class App(TutorialMixin, TimelineMixin):
                        command=lambda: self.fps_var.set(str(DETECTED_HZ))).pack(side="left", padx=(6, 0))
             self.fps_widgets.append(self.fps_row.winfo_children()[-1])
         ttk.Label(self.more_body, textvariable=self.fps_hint_var, style="More.Hint.TLabel", wraplength=420, justify="left").grid(
-            row=6, column=1, sticky="w", pady=(0, 10))
+            row=6, column=1, sticky="w", pady=(0, 8))
+        self.dedup_row = ttk.Frame(self.more_body, style="More.TFrame")
+        self.dedup_row.grid(row=7, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        self.dedup_chk = ttk.Checkbutton(self.dedup_row, text="Merge held frames (for anime; smoother motion, fewer still frames)",
+                                         variable=self.dedup_var, style="More.TCheckbutton")
+        self.dedup_chk.pack(side="left")
+        ttk.Button(self.dedup_row, text="?", width=2, command=lambda: self.show_help("dedup")).pack(side="left", padx=6)
         ttk.Label(self.more_body, text="Camera (zoom, pan and shake)", style="More.Section.TLabel").grid(
-            row=7, column=0, columnspan=2, sticky="w", pady=(16, 8))
+            row=8, column=0, columnspan=2, sticky="w", pady=(16, 8))
         self.lock_row = ttk.Frame(self.more_body, style="More.TFrame")
-        self.lock_row.grid(row=8, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        self.lock_row.grid(row=9, column=0, columnspan=2, sticky="w", pady=(0, 10))
         ttk.Checkbutton(self.lock_row, text="Lock camera (zoom, pan and shake)", variable=self.lock_var,
                         style="More.TCheckbutton").pack(side="left")
         ttk.Button(self.lock_row, text="?", width=2, command=lambda: self.show_help("lock")).pack(side="left", padx=6)
         self.close_line = tk.Frame(self.more_body, height=1, bg=self.st["pal"]["muted"])
-        self.close_line.grid(row=9, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.close_line.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(4, 0))
         hide_btn = ttk.Button(self.more_body, text="Hide settings ▴", command=self.toggle_more)
-        hide_btn.grid(row=10, column=0, columnspan=2, sticky="w", pady=(8, 12))
+        hide_btn.grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 12))
         self.fps_var.trace_add("write", lambda *_: self.apply_interp_view())
         self.interp_var.trace_add("write", self.apply_interp_view)
         self.apply_interp_view()
@@ -474,7 +488,7 @@ class App(TutorialMixin, TimelineMixin):
         self.up_on_var.trace_add("write", lambda *_: self.apply_upscale_view())
         self.out_fmt_var.trace_add("write", self.update_save_hint)
         self.fps_var.trace_add("write", lambda *_: self.update_name())
-        for var in (self.folder_var, self.fps_var, self.depth_var, self.up_choice_var, self.up_on_var, self.loop_var, self.theme_var, self.interp_var, self.lock_var):
+        for var in (self.folder_var, self.fps_var, self.depth_var, self.up_choice_var, self.up_on_var, self.loop_var, self.theme_var, self.interp_var, self.dedup_var, self.lock_var):
             var.trace_add("write", self.save_now)
         self.update_name()
         self.update_save_hint()
@@ -581,7 +595,7 @@ class App(TutorialMixin, TimelineMixin):
         save_settings({"folder": self.folder_var.get(), "fps": self.fps_var.get(), "depth": self.depth_var.get(),
                        "style": self.up_choice_var.get(), "upscale_on": self.up_on_var.get(), "loop": self.loop_var.get(),
                        "theme": self.theme_var.get(), "more_open": self.st["more_open"],
-                       "interpolate": self.interp_var.get(), "lock_camera": self.lock_var.get(),
+                       "interpolate": self.interp_var.get(), "dedup": self.dedup_var.get(), "lock_camera": self.lock_var.get(),
                        "style_models": dict(self.st["style_pick"]), "tutorial_seen": self.st["tutorial_seen"]})
 
     def tick_progress(self):
@@ -748,7 +762,7 @@ class App(TutorialMixin, TimelineMixin):
         fmt = "gif" if self.out_fmt_var.get().startswith("GIF") else "mp4"
         depth = "8bit" if self.depth_var.get().startswith("8") else "10bit"
         cfg = dict(res=OUTPUT_HEIGHT, src=src, kind=kind, src_fps=self.st["fps"], keys=keys, fps=str(fps_val),
-                   loop=self.loop_var.get(), interp=interp, lock=lock,
+                   loop=self.loop_var.get(), interp=interp, dedup=self.dedup_var.get(), lock=lock,
                    start=self.st["start"], end=self.st["end"], prefix=prefix, fmt=fmt, depth=depth)
         existing = existing_outputs(prefix, fmt)
         if existing:
@@ -1017,13 +1031,14 @@ class App(TutorialMixin, TimelineMixin):
             self.fit_window()
 
     def apply_interp_view(self, *_):
-        """Smoothness is greyed out, with a note, while interpolation is off (the output keeps the source's rate)."""
+        """Smoothness and dedup are greyed out while interpolation is off (the output keeps the source's rate)."""
         on = self.interp_var.get()
         for child in self.fps_row.winfo_children():
             try:
                 set_enabled(child, on and not self.st["busy"])
             except tk.TclError:
                 pass
+        set_enabled(self.dedup_chk, on and not self.st["busy"])
         self.fps_hint_var.set(fps_hint(self.fps_var.get(), DETECTED_HZ) if on else "Not used when interpolation is off.")
 
     def apply_theme(self, *_):

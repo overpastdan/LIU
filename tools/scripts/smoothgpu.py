@@ -5,6 +5,7 @@ usage:
   python -I smoothgpu.py linear <src.mp4> <out_prefix> <start> <end> [cuts]     normal clip with audio, cuts = "242,698"
 env:
   UPSCALE=animevideo | realesrgan_x4plus | none   INTERPOLATE=1 (0 = keep the source frames and frame rate)
+  DEDUP=1 (default; 0 = keep every source frame, no held-frame or camera-pan merging)
   STATS=<folder with diffs.json + camres.json> (optional; computed from the clip when missing)
   OUT_FPS=240  RES=1440 (output height)  OUT_W= OUT_H= (exact size)
   N_OUT=<force loop frame count>
@@ -54,6 +55,7 @@ ENCODES = ENV("ENCODES", "10bit")
 STATS = ENV("STATS", "")
 DEV = torch.device("cuda")
 INTERPOLATE = ENV("INTERPOLATE", "1") != "0"
+DEDUP = ENV("DEDUP", "1") != "0"
 PROGRESS = os.path.join(PROJECT, "work", "progress.json")
 
 
@@ -296,10 +298,12 @@ def main():
     n = len(frames)
     t_dec = time.time() - t0
     cuts = {c - start for c in cuts_g if start < c < end}
-    diffs, cam = frame_stats(src, INTERPOLATE)
-    if INTERPOLATE:
+    diffs, cam = frame_stats(src, INTERPOLATE and DEDUP)
+    if INTERPOLATE and DEDUP:
         DUP_T = _jobs.DUP_T = dup_threshold(diffs)
         uniq = build_unique(n, start, diffs, cam, cuts, mode == "loop")
+    elif INTERPOLATE:
+        uniq = list(range(n)) + ([n] if mode == "loop" else [])
     else:
         uniq = None
     aud_src = ENV("AUDIO_SRC") or src
@@ -315,8 +319,12 @@ def main():
         step = fps / OUT_FPS
         jobs = linear_jobs(uniq, cuts, n, step / BLUR, 0, math.ceil(n / step) * BLUR)
         audio = (aud_src, aud_start, len(jobs) / BLUR / OUT_FPS)
-    stats_txt = (f"{len(uniq) - (mode == 'loop')} unique drawings, held-frame cutoff {DUP_T:.2f}" if INTERPOLATE
-                 else "pass-through, no frame statistics")
+    if not INTERPOLATE:
+        stats_txt = "pass-through, no frame statistics"
+    elif DEDUP:
+        stats_txt = f"{len(uniq) - (mode == 'loop')} unique drawings, held-frame cutoff {DUP_T:.2f}"
+    else:
+        stats_txt = "dedup off, all source frames kept"
     print(f"{mode}: {n} source frames ({stats_txt}), "
           f"{len(jobs) // BLUR} output frames @ {OUT_FPS} fps{f' (blend of {BLUR})' if BLUR > 1 else ''}, {OUT_W}x{OUT_H}, "
           f"quality={QUALITY}  [decode {t_dec:.1f}s]", flush=True)
