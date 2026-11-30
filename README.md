@@ -96,7 +96,9 @@ Cancel stops a render and deletes the partial file. Closing the window during a 
 
 ## Command line
 
-The window runs `tools\scripts\smoothgpu.py`. It can also be used directly; see `tools\scripts\README.md`.
+Every stage of LIU can also be run directly from the command line — rendering (`smoothgpu.py`), loop finding
+(`loopfind.py`), camera locking with an interactive background-box picker (`lockcam.py`), and model status checks
+(`models.py status`). See [tools/scripts/README.md](tools/scripts/README.md) for commands and environment variables.
 
 ## Security
 

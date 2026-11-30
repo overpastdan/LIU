@@ -28,10 +28,13 @@ The code behind the LIU window. Run scripts with `python -E -P` (ignores `PYTHON
 
 ## Command line
 
-    python -E -P smoothgpu.py loop   <src> <out_prefix> <start> <end>
-    python -E -P smoothgpu.py linear <src> <out_prefix> <start> <end>
+### Render (upscale + interpolate + encode)
 
-Frames are counted from 0 and `end` is not included. The output is `<out_prefix>_10bit.mp4` (10-bit HEVC) or
+    python -E -P smoothgpu.py loop   <src> <out_prefix> <start> <end>
+    python -E -P smoothgpu.py linear <src> <out_prefix> <start> <end> [cuts]
+
+Frames are counted from 0 and `end` is not included. Optional `cuts` is a comma-separated list of scene-cut frame
+numbers (e.g. `242,698`) that RIFE will not interpolate across. The output is `<out_prefix>_10bit.mp4` (10-bit HEVC) or
 `<out_prefix>.mp4` (8-bit H.264). Settings come from environment variables:
 
 - `UPSCALE`: `animevideo`, `realesrgan_x4plus` or `none`. The model must already be downloaded (the window does that).
@@ -42,6 +45,24 @@ Frames are counted from 0 and `end` is not included. The output is `<out_prefix>
 - `RETIME` (default 1): steady on-screen speed in loop mode. `0` keeps the original timing.
 
 The docstring at the top of `smoothgpu.py` lists the rest.
+
+### Find best loop points
+
+    python -E -P loopfind.py <src> <fps> [lo_s hi_s]
+
+Prints progress and the top seamless loop candidates (`LOOP <start> <end> <seam>` and `CAND ...`).
+
+### Lock camera
+
+    python -E -P lockcam.py <in.mp4> <out.mp4>
+
+Opens the first frame so you can drag a box over the still background (press Enter to run). Pass `--auto-roi` to skip
+the box picker, `--start <n> --end <n>` for a frame range, `--no-loop` for non-looping clips, or `--fps <rate>` to
+override frame rate.
+
+### Model status
+
+    python -E -P models.py status
 
 ## Tests
 
