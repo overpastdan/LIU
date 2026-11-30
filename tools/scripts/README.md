@@ -6,7 +6,9 @@ The code behind the LIU window. Run everything with `python -I` (isolated mode).
 
 | File | What it does |
 | --- | --- |
-| `gui.py` | Builds the window and wires the controls to the workers. Start the app with this file. |
+| `gui.py` | The `App` class: builds the window zone by zone and wires the controls to the workers. Start the app with this file. |
+| `timeline.py` | The timeline part of `App`: S and E markers, previews, dragging, typed frames and steps. |
+| `tutorial.py` | The guided tour part of `App`: the welcome card and the step-by-step highlight. |
 | `theme.py` | Colour palettes (light, dark, black OLED), fonts and ttk styles. |
 | `helpers.py` | Pure helpers: frame numbers, output names, settings file, setup check, tutorial steps. No widgets. |
 | `workers.py` | Background work: ffmpeg probes and previews, the loop search, and the render job with cancel. |
