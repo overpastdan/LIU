@@ -32,6 +32,16 @@ class FrameNumberTests(unittest.TestCase):
         self.assertEqual(name, "clip_anime_240fps_1-10")
 
 
+class OutputNameValidationTests(unittest.TestCase):
+    def test_valid_names(self):
+        for good in ("clip_anime_240fps", "my-video.v2", "con_clip"):
+            self.assertIsNone(helpers.validate_output_name(good), good)
+
+    def test_rejects_empty_traversal_illegal_and_reserved(self):
+        for bad in ("", "   ", "../evil", "a/b", "a\\b", "a:b", "a?b", "foo.", "CON", "nul.txt", "COM1"):
+            self.assertIsNotNone(helpers.validate_output_name(bad), bad)
+
+
 class StepTests(unittest.TestCase):
     def test_one_frame_steps(self):
         self.assertEqual(helpers.step_handles("start", 3, 10, 10, 1), (4, 10))

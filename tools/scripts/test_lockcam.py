@@ -84,6 +84,23 @@ class VideoTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             lockcam.lock_camera(self.src, os.path.join(self.dir, "bad.mp4"), roi=(0, 0, 999, 10))
 
+    def test_blank_clip_with_zero_features_does_not_crash(self):
+        blank = os.path.join(self.dir, "blank.mp4")
+        dst = os.path.join(self.dir, "blank_out.mp4")
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:rate=10",
+                        "-t", "1", "-pix_fmt", "yuv420p", blank], check=True)
+        lockcam.lock_camera(blank, dst)
+        self.assertTrue(os.path.exists(dst))
+
+    def test_non_loop_and_range_subset(self):
+        dst = os.path.join(self.dir, "sub.mp4")
+        lockcam.lock_camera(self.src, dst, loop=False, start=2, end=12)
+        out_frames = int(subprocess.run(
+            ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+             "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", dst],
+            check=True, capture_output=True, text=True).stdout.strip())
+        self.assertEqual(out_frames, 10)
+
 
 if __name__ == "__main__":
     unittest.main()

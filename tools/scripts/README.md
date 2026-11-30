@@ -1,6 +1,6 @@
 # Scripts
 
-The code behind the LIU window. Run everything with `python -I` (isolated mode).
+The code behind the LIU window. Run scripts with `python -E -P` (ignores `PYTHON*` env vars and omits the current working directory from `sys.path`, while still keeping user `site-packages`).
 
 ## The window
 
@@ -24,12 +24,12 @@ The code behind the LIU window. Run everything with `python -I` (isolated mode).
 | `jobs.py` | Frame planning for `smoothgpu.py` (which source frames make each output frame). No GPU needed. |
 | `loopfind.py` | Finds the part of a clip that loops most smoothly ("Find best loop point"). |
 | `lockcam.py` | Locks the camera: removes zoom, pan and shake ("Lock camera"). |
-| `models.py` | Model registry: status, safe loading, and checked downloads. `python -I models.py status` lists them. |
+| `models.py` | Model registry: status, safe loading, and checked downloads. `python -E -P models.py status` lists them. |
 
 ## Command line
 
-    python -I smoothgpu.py loop   <src> <out_prefix> <start> <end>
-    python -I smoothgpu.py linear <src> <out_prefix> <start> <end>
+    python -E -P smoothgpu.py loop   <src> <out_prefix> <start> <end>
+    python -E -P smoothgpu.py linear <src> <out_prefix> <start> <end>
 
 Frames are counted from 0 and `end` is not included. The output is `<out_prefix>_10bit.mp4` (10-bit HEVC) or
 `<out_prefix>.mp4` (8-bit H.264). Settings come from environment variables:
@@ -44,9 +44,8 @@ The docstring at the top of `smoothgpu.py` lists the rest.
 
 ## Tests
 
-    python -I -m unittest discover -s . -p "test_[!e]*.py"
+    python -E -P -m unittest discover -s . -p "test_[!e]*.py"
 
-These check the logic and need numpy, torch and ffmpeg, but no GPU. `test_e2e.py` renders small clips on the GPU and
-needs the model files:
+These check the logic and need numpy, torch, opencv-python (`cv2`), scipy, and ffmpeg (plus spandrel for full model-file load checks), but no GPU. `test_e2e.py` renders small clips on the GPU and needs the model files:
 
-    python -I -m unittest discover -s . -p "test_e2e.py"
+    python -E -P -m unittest discover -s . -p "test_e2e.py"

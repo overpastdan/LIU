@@ -9,7 +9,6 @@ from ctypes import wintypes
 
 ENUM_CURRENT_SETTINGS = -1
 DISPLAY_DEVICE_PRIMARY_DEVICE = 0x00000004
-SM_CXSCREEN, SM_CYSCREEN = 0, 1
 
 
 class DISPLAY_DEVICEW(ctypes.Structure):

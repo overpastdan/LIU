@@ -1,6 +1,14 @@
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+*.egg-info/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
 
 tools/upscale-models/
 tools/rife-torch/models/
@@ -26,5 +34,10 @@ work/
 
 .vscode/
 .idea/
+.DS_Store
 Thumbs.db
 desktop.ini
+*.tmp
+*.log
+* (local).bat
+*.local.bat

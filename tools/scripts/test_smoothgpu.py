@@ -30,6 +30,11 @@ class OutSizeTests(unittest.TestCase):
         w, h = sg.out_size(1000, 563)
         self.assertEqual((w % 2, h % 2), (0, 0))
 
+    def test_extreme_aspect_ratio_stays_at_least_two(self):
+        w, h = sg.out_size(10000, 2)
+        self.assertGreaterEqual(w, 2)
+        self.assertGreaterEqual(h, 2)
+
 
 class BuildUniqueTests(unittest.TestCase):
     def test_every_frame_kept_when_all_differ(self):
@@ -114,6 +119,17 @@ class LoopJobsTests(unittest.TestCase):
             self.assertTrue(b is None or 0 <= b < 8)
             self.assertTrue(0.0 <= s <= 1.0)
 
+    def test_static_clip_with_retime_has_no_nan(self):
+        import math
+        import numpy as np
+        os.environ["RETIME"] = "1"
+        frames = np.zeros((8, 16, 16, 3), np.uint8)
+        jobs_out = sg.loop_jobs(frames, [0, 2, 4, 6, 8], 8, 16, 8)
+        self.assertEqual(len(jobs_out), 16)
+        for a, b, s in jobs_out:
+            self.assertFalse(math.isnan(s))
+            self.assertTrue(0.0 <= s <= 1.0)
+
 
 class UpscalerPathTests(unittest.TestCase):
     def test_known_key_uses_the_registry_path(self):
@@ -171,6 +187,12 @@ class FindLoopTests(unittest.TestCase):
         self.assertEqual(loopfind.length_range(301, 30.0), (3.5, 7.0))
         lo, hi = loopfind.length_range(61, 30.0)
         self.assertEqual((lo, hi), (1.0, 2.0))
+
+    def test_zero_fps_or_single_frame_returns_empty(self):
+        import numpy as np
+        import loopfind
+        self.assertEqual(loopfind.find_top(np.zeros((1, 4, 4), np.uint8), 30.0), [])
+        self.assertEqual(loopfind.find_top(np.zeros((20, 4, 4), np.uint8), 0.0), [])
 
 
 if __name__ == "__main__":

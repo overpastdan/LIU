@@ -92,7 +92,7 @@ def is_ready(key):
     return expected is None or _sha256(path) == expected
 
 
-def _download(url, dest, expected):
+def _download(url, dest, expected, is_cancelled=None):
     if urlparse(url).scheme != "https":
         raise RuntimeError(f"refusing non-https URL: {url}")
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -100,20 +100,29 @@ def _download(url, dest, expected):
     h = hashlib.sha256()
     ok = False
     try:
-        with urlopen(url, timeout=60) as resp, open(tmp, "wb") as out:
-            total = int(resp.headers.get("Content-Length") or 0)
-            done, next_mark = 0, 10
-            while True:
-                chunk = resp.read(1 << 16)
-                if not chunk:
-                    break
-                out.write(chunk)
-                h.update(chunk)
-                done += len(chunk)
-                if total:
-                    while next_mark <= 100 and done * 100 // total >= next_mark:
-                        print(f"  {next_mark}%", flush=True)
-                        next_mark += 10
+        with urlopen(url, timeout=60) as resp:
+            final_url = getattr(resp, "geturl", lambda: url)()
+            if urlparse(final_url).scheme != "https":
+                raise RuntimeError(f"refusing non-https redirect: {final_url}")
+            try:
+                total = int(resp.headers.get("Content-Length") or 0)
+            except ValueError:
+                total = 0
+            with open(tmp, "wb") as out:
+                done, next_mark = 0, 10
+                while True:
+                    if is_cancelled and is_cancelled():
+                        raise RuntimeError("download cancelled")
+                    chunk = resp.read(1 << 16)
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    h.update(chunk)
+                    done += len(chunk)
+                    if total:
+                        while next_mark <= 100 and done * 100 // total >= next_mark:
+                            print(f"  {next_mark}%", flush=True)
+                            next_mark += 10
         if total and done != total:
             raise TruncatedDownload(f"download of {dest.name} stopped early: got {done} of {total} bytes")
         actual = h.hexdigest()
@@ -121,11 +130,11 @@ def _download(url, dest, expected):
             raise ChecksumMismatch(f"SHA-256 mismatch for {dest.name}: expected {expected}, got {actual}")
         if expected is None:
             print("  note: no SHA-256 on record for this file, not verified", flush=True)
+        tmp.replace(dest)
         ok = True
     finally:
         if not ok and tmp.exists():
             tmp.unlink()
-    tmp.replace(dest)
 
 
 def manual_message(key):
@@ -143,7 +152,9 @@ PLAIN = {
 }
 
 
-def ensure(key, confirm):
+def ensure(key, confirm, is_cancelled=None):
+    if is_cancelled and is_cancelled():
+        raise RuntimeError("download cancelled")
     if is_ready(key):
         return model_path(key)
     entry = MODELS[key]
@@ -169,8 +180,10 @@ def ensure(key, confirm):
     ]
     msg = "\n".join(lines)
     if not confirm(msg):
-        raise RuntimeError("download declined")
-    _download(entry["url"], model_path(key), entry["sha256"])
+        raise RuntimeError("download cancelled" if (is_cancelled and is_cancelled()) else "download declined")
+    if is_cancelled and is_cancelled():
+        raise RuntimeError("download cancelled")
+    _download(entry["url"], model_path(key), entry["sha256"], is_cancelled=is_cancelled)
     return model_path(key)
 
 
@@ -187,7 +200,7 @@ def describe_failure(key, exc):
     """One plain sentence that names the real cause of a failed download or load."""
     name = _name(key)
     text = str(exc)
-    if text == "download declined":
+    if text in ("download declined", "download cancelled"):
         return "The download was cancelled. Nothing was downloaded."
     if isinstance(exc, ChecksumMismatch):
         return (f"{name}: the downloaded file failed its checksum, so it was deleted. Try again. If it fails again, "
@@ -220,7 +233,7 @@ def describe_failure(key, exc):
     return f"{name}: {text or type(exc).__name__}"
 
 
-def ensure_chain(keys, confirm):
+def ensure_chain(keys, confirm, is_cancelled=None):
     for key in keys:
         if key not in MODELS:
             raise RuntimeError(f"unknown model '{key}': it is not in models.py")
@@ -229,9 +242,9 @@ def ensure_chain(keys, confirm):
     paths = []
     for key in keys:
         try:
-            paths.append(ensure(key, confirm))
+            paths.append(ensure(key, confirm, is_cancelled=is_cancelled))
         except RuntimeError as e:
-            if str(e) == "download declined":
+            if str(e) in ("download declined", "download cancelled"):
                 raise
             raise RuntimeError(describe_failure(key, e)) from e
         except Exception as e:
@@ -245,12 +258,18 @@ _probe_cache = {}
 def read_weights(path):
     """The state dict of a .safetensors / .pth / .pt file, read with safe settings only: safetensors, or torch.load
     with weights_only=True, which refuses pickled code. A file it refuses raises ModelLoadError("refused: ...")."""
-    import torch
     path = Path(path)
-    try:
-        if path.suffix.lower() == ".safetensors":
-            from safetensors.torch import load_file
+    if not path.is_file():
+        raise FileNotFoundError(str(path))
+    if path.suffix.lower() == ".safetensors":
+        from safetensors.torch import load_file
+        try:
             return load_file(str(path))
+        except Exception as e:
+            raise ModelLoadError(f"refused: {path.name} cannot be read with safe settings "
+                                 f"({type(e).__name__}: {e})") from e
+    import torch
+    try:
         return torch.load(str(path), map_location="cpu", weights_only=True)
     except Exception as e:
         raise ModelLoadError(f"refused: {path.name} cannot be read with safe settings "
@@ -266,6 +285,14 @@ def probe_file(path):
     if sig in _probe_cache:
         return _probe_cache[sig]
     try:
+        sd = read_weights(path)
+    except ModelLoadError as e:
+        info = {"status": "refused", "error": str(e), "scale": None, "arch": None}
+        _probe_cache[sig] = info
+        return info
+    except ImportError as e:
+        return {"status": "cannot check", "error": f"package not installed ({e})", "scale": None, "arch": None}
+    try:
         from spandrel import ModelLoader
     except ImportError as e:
         return {"status": "cannot check", "error": f"spandrel is not installed ({e})", "scale": None, "arch": None}
@@ -275,7 +302,6 @@ def probe_file(path):
     except Exception:
         pass
     try:
-        sd = read_weights(path)
         for k in ("params_ema", "params", "state_dict", "model"):
             if isinstance(sd, dict) and k in sd and isinstance(sd[k], dict):
                 sd = sd[k]
@@ -283,8 +309,6 @@ def probe_file(path):
         desc = ModelLoader().load_from_state_dict(sd)
         info = {"status": "ok", "error": None, "scale": desc.scale, "arch": desc.architecture.name}
         del desc, sd
-    except ModelLoadError as e:
-        info = {"status": "refused", "error": str(e), "scale": None, "arch": None}
     except Exception as e:
         msg = str(e) or type(e).__name__
         status = "unsupported" if "architecture" in msg.lower() else "cannot load"

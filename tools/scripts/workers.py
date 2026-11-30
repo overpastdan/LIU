@@ -1,6 +1,7 @@
 """Background work for the LIU window: ffmpeg probes, previews, the loop search and the render job.
 These run in worker threads and talk to the window only through its event queue."""
 import collections
+import json
 import os
 import shutil
 import subprocess
@@ -25,6 +26,9 @@ SMOOTHGPU = os.path.join(config.SCRIPTS, "smoothgpu.py")
 
 
 LOOPFIND = os.path.join(config.SCRIPTS, "loopfind.py")
+
+
+LOCKCAM = os.path.join(config.SCRIPTS, "lockcam.py")
 
 
 class Cancelled(Exception):
@@ -73,19 +77,21 @@ def fit_box(w, h, max_w, max_h):
 
 def probe(src, kind):
     """(total frames, fps, width, height). GIFs always use 30 fps: their delays are 30/40 ms."""
-    total = subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
-                            "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", src],
-                           capture_output=True, text=True, check=True, creationflags=config.NO_WINDOW).stdout.strip()
-    size = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                           "-of", "csv=p=0:s=x", src], capture_output=True, text=True, check=True,
-                          creationflags=config.NO_WINDOW).stdout.strip()
-    w, h = (int(x) for x in size.split("x")[:2])
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate,nb_read_frames", "-of", "json", src],
+        capture_output=True, text=True, check=True, creationflags=config.NO_WINDOW).stdout
+    info = json.loads(out)["streams"][0]
+    total = int(info.get("nb_read_frames") or info.get("nb_frames") or 0)
+    w, h = int(info["width"]), int(info["height"])
     if kind == "gif":
-        return int(total), 30.0, w, h
-    rate = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
-                           "-of", "csv=p=0", src], capture_output=True, text=True, check=True,
-                          creationflags=config.NO_WINDOW).stdout.strip()
-    return int(total), float(Fraction(rate)), w, h
+        return total, 30.0, w, h
+    rate = info.get("avg_frame_rate") or ""
+    if not rate or rate == "0/0":
+        rate = info.get("r_frame_rate") or "30/1"
+    if rate == "0/0":
+        rate = "30/1"
+    return total, float(Fraction(rate)), w, h
 
 
 def run_probe(events, token, src, kind):
@@ -146,24 +152,37 @@ def run_preview(events, token, which, req, src, frame, fps, width):
     events.put(("preview", token, which, req, data))
 
 
+def _move_file(src, dst):
+    """Move src to dst, replacing dst atomically when on the same drive."""
+    try:
+        os.replace(src, dst)
+    except OSError:
+        shutil.move(src, dst)
+
+
 def run_find(events, token, src, fps, ctl):
     """runs loopfind.py in a subprocess and forwards its PROGRESS / LOOP lines as events."""
     try:
-        proc = start_tracked(ctl, [config.PYTHON, "-I", "-u", LOOPFIND, src, repr(fps)], cwd=config.SCRIPTS,
+        proc = start_tracked(ctl, [config.PYTHON, "-E", "-P", "-u", LOOPFIND, src, repr(fps)], cwd=config.SCRIPTS,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
                              errors="replace", bufsize=1, creationflags=config.NO_WINDOW)
         if proc is None:
             raise Cancelled()
         result, problem = None, "Loop finder stopped without a result."
-        for line in proc.stdout:
-            line = line.strip()
-            if line.startswith("PROGRESS "):
-                events.put(("progress", token, int(line.split()[1])))
-            elif line.startswith("LOOP "):
-                _, a, b, seam = line.split()
-                result = (int(a), int(b), float(seam))
-            elif line.startswith("ERROR"):
-                problem = line
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                if line.startswith("PROGRESS "):
+                    parts = line.split()
+                    if len(parts) >= 2 and parts[1].isdigit():
+                        events.put(("progress", token, int(parts[1])))
+                elif line.startswith("LOOP "):
+                    _, a, b, seam = line.split()
+                    result = (int(a), int(b), float(seam))
+                elif line.startswith("ERROR"):
+                    problem = line
+        finally:
+            proc.stdout.close()
         proc.wait()
         if ctl["cancelled"]:
             raise Cancelled()
@@ -211,31 +230,69 @@ def run_job(events, token, cfg, ctl):
                 raise RuntimeError("models.py was not found next to gui.py")
 
             def confirm(message):
+                if ctl["cancelled"]:
+                    raise Cancelled()
                 answer, asked = [False], threading.Event()
                 events.put(("ask", token, message, answer, asked))
-                asked.wait()
+                while not asked.wait(0.2):
+                    if ctl["cancelled"]:
+                        raise Cancelled()
                 return answer[0]
 
             events.put(("status", token, "Checking the AI model files..."))
             try:
-                models.ensure_chain(needed, confirm)
+                models.ensure_chain(needed, confirm, is_cancelled=lambda: ctl["cancelled"])
             except RuntimeError as e:
                 if str(e) == "download declined":
                     events.put(("idle", token, "Cancelled: the AI files were not downloaded, so nothing was rendered."))
                     return
+                if str(e) == "download cancelled":
+                    raise Cancelled()
                 raise
+        render_src = src
+        render_start, render_end = cfg["start"], cfg["end"]
+        locked_audio = False
         if cfg.get("lock"):
-            try:
-                from lockcam import lock_camera
-            except ImportError as e:
-                events.put(("log", token, f"Camera lock could not be loaded: {e}"))
+            if not os.path.isfile(LOCKCAM):
+                events.put(("log", token, f"Camera lock script not found: {LOCKCAM}"))
                 events.put(("idle", token, "Camera lock is not available. Nothing was rendered."))
                 return
             locked = os.path.join(tmp, "locked.mp4")
             events.put(("status", token, "Locking the camera... 0%"))
-            lock_camera(src, locked,
-                        progress=lambda p: events.put(("status", token, f"Locking the camera... {p}%")))
-            src = locked
+            lock_cmd = [config.PYTHON, "-E", "-P", "-u", LOCKCAM, "--auto-roi",
+                        "--start", str(cfg["start"]), "--end", str(cfg["end"])]
+            if not cfg["loop"]:
+                lock_cmd.append("--no-loop")
+            if cfg["kind"] == "gif":
+                lock_cmd += ["--fps", "30"]
+            lock_cmd += [src, locked]
+            lproc = start_tracked(ctl, lock_cmd, cwd=config.SCRIPTS, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", bufsize=1,
+                                  creationflags=config.NO_WINDOW)
+            if lproc is None:
+                raise Cancelled()
+            ltail = collections.deque(maxlen=8)
+            try:
+                for line in lproc.stdout:
+                    line = line.rstrip()
+                    if line.startswith("PROGRESS "):
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            events.put(("status", token, f"Locking the camera... {int(parts[1])}%"))
+                    else:
+                        ltail.append(line)
+                        events.put(("log", token, line))
+            finally:
+                lproc.stdout.close()
+            lcode = lproc.wait()
+            if ctl["cancelled"]:
+                raise Cancelled()
+            if lcode != 0:
+                msg = ltail[-1] if ltail else f"Camera lock failed (exit code {lcode})"
+                raise RuntimeError(msg)
+            render_src = locked
+            render_start, render_end = 0, cfg["end"] - cfg["start"]
+            locked_audio = not cfg["loop"] and cfg["kind"] != "gif"
 
         env = dict(os.environ, UPSCALE=",".join(keys) if keys else "none", OUT_FPS=cfg["fps"],
                    RES=cfg["res"],
@@ -243,10 +300,13 @@ def run_job(events, token, cfg, ctl):
                    INTERPOLATE="1" if cfg["interp"] else "0")
         if cfg["kind"] == "gif":
             env["SRC_FPS"] = "30"
+        if locked_audio:
+            env["AUDIO_SRC"] = src
+            env["AUDIO_START"] = str(cfg["start"] / (cfg.get("src_fps") or 1.0))
         sub = "loop" if cfg["loop"] else "linear"
         render_prefix = os.path.join(tmp, "render")
-        cmd = [config.PYTHON, "-I", "-u", SMOOTHGPU, sub, src, render_prefix,
-               str(cfg["start"]), str(cfg["end"])]
+        cmd = [config.PYTHON, "-E", "-P", "-u", SMOOTHGPU, sub, render_src, render_prefix,
+               str(render_start), str(render_end)]
         events.put(("status", token, "Rendering..."))
         proc = start_tracked(ctl, cmd, cwd=config.SCRIPTS, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", bufsize=1,
@@ -254,10 +314,13 @@ def run_job(events, token, cfg, ctl):
         if proc is None:
             raise Cancelled()
         tail = collections.deque(maxlen=8)
-        for line in proc.stdout:
-            line = line.rstrip()
-            tail.append(line)
-            events.put(("log", token, line))
+        try:
+            for line in proc.stdout:
+                line = line.rstrip()
+                tail.append(line)
+                events.put(("log", token, line))
+        finally:
+            proc.stdout.close()
         code = proc.wait()
         if ctl["cancelled"]:
             raise Cancelled()
@@ -266,7 +329,7 @@ def run_job(events, token, cfg, ctl):
         mp4 = render_prefix + ("_10bit.mp4" if cfg["depth"] == "10bit" else ".mp4")
         if cfg["fmt"] != "gif":
             dest = cfg["prefix"] + ".mp4"
-            shutil.move(mp4, dest)
+            _move_file(mp4, dest)
             events.put(("done", token, dest))
             return
         events.put(("status", token, "Making the GIF..."))
@@ -277,13 +340,13 @@ def run_job(events, token, cfg, ctl):
             raise
         except Exception as e:
             kept = cfg["prefix"] + ".mp4"
-            shutil.move(mp4, kept)
+            _move_file(mp4, kept)
             events.put(("kept", token, kept, str(e)))
             return
         if ctl["cancelled"]:
             raise Cancelled()
         dest = cfg["prefix"] + ".gif"
-        shutil.move(gif_tmp, dest)
+        _move_file(gif_tmp, dest)
         events.put(("done", token, dest))
     except Cancelled:
         events.put(("idle", token, "Cancelled. The partial render was deleted; nothing was saved."))

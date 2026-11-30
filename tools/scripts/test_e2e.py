@@ -7,7 +7,7 @@ test_no_overwrite_silent: overwriting is expected at this layer (the GUI asks be
 This test only checks that a second run on the same output name does not crash and leaves a valid file.
 
 Run from tools\\scripts:
-  python -I -m unittest test_e2e -v   (use the Python you set as SMOOTH_PYTHON)
+  python -E -P -m unittest discover -s . -p "test_e2e.py" -v   (use the Python you set as SMOOTH_PYTHON)
 """
 import os
 import shutil
@@ -82,7 +82,7 @@ class E2ETest(unittest.TestCase):
 
     def render(self, mode, name, env_extra, start=0, end=24):
         prefix = os.path.join(self.tmp, name)
-        run([PY, "-I", SMOOTH, mode, self.src, prefix, str(start), str(end)], env_extra)
+        run([PY, "-E", "-P", SMOOTH, mode, self.src, prefix, str(start), str(end)], env_extra)
         return prefix
 
 
@@ -129,7 +129,7 @@ class SmoothGpuTests(E2ETest):
         big = os.path.join(self.tmp, "big.mp4")
         self.make_clip(big, 256)
         prefix = os.path.join(self.tmp, "ten")
-        run([PY, "-I", SMOOTH, "linear", big, prefix, "0", "24"],
+        run([PY, "-E", "-P", SMOOTH, "linear", big, prefix, "0", "24"],
             {"ENCODES": "10bit", "UPSCALE": "none", "INTERPOLATE": "0", "RES": "256"})
         out = prefix + "_10bit.mp4"
         self.assertTrue(os.path.isfile(out), out)
@@ -165,43 +165,46 @@ class WindowFlowTests(E2ETest):
     def test_render_after_find_with_upscale(self):
         import time
         import tkinter as tk
+        from unittest.mock import patch
         import gui
+        import helpers
         if not (os.path.isfile(UPSCALER) and os.path.isfile(RIFE_MODEL)):
             self.skipTest("model files missing")
-        os.environ["LOCALAPPDATA"] = self.tmp
         clip = os.path.join(self.tmp, "clip.mp4")
         self.make_clip(clip, 128)
         errors = []
-        root = tk.Tk()
-        root.withdraw()
-        self.addCleanup(root.destroy)
-        app = gui.App(root)
-        root.report_callback_exception = lambda exc, val, tb: errors.append(f"{exc.__name__}: {val}")
-        gui.messagebox.askyesno = lambda *a, **k: True
+        settings_path = os.path.join(self.tmp, "settings.json")
+        with patch.object(helpers, "SETTINGS_FILE", settings_path), \
+             patch.object(gui.messagebox, "askyesno", return_value=True):
+            root = tk.Tk()
+            root.withdraw()
+            self.addCleanup(root.destroy)
+            app = gui.App(root)
+            root.report_callback_exception = lambda exc, val, tb: errors.append(f"{exc.__name__}: {val}")
 
-        def pump(seconds, until):
-            end = time.time() + seconds
-            while time.time() < end and not until():
-                root.update()
-                time.sleep(0.02)
+            def pump(seconds, until):
+                end = time.time() + seconds
+                while time.time() < end and not until():
+                    root.update()
+                    time.sleep(0.02)
 
-        app.welcome_close(False)
-        app.load_source(clip)
-        pump(30, lambda: app.st["total"] > 0)
-        app.on_find()
-        pump(1, lambda: app.st["busy"])
-        pump(120, lambda: not app.st["busy"])
-        self.assertEqual(app.st["kind"], "video")
-        app.folder_var.set(self.tmp)
-        app.name_var.set("window_out")
-        app.up_on_var.set(True)
-        app.depth_var.set("8-bit")
-        app.render_btn.invoke()
-        pump(1, lambda: app.st["busy"])
-        pump(300, lambda: not app.st["busy"])
-        self.assertEqual(errors, [])
-        out = os.path.join(self.tmp, "window_out.mp4")
-        self.assertTrue(os.path.isfile(out), app.status_var.get())
+            app.welcome_close(False)
+            app.load_source(clip)
+            pump(30, lambda: app.st["total"] > 0)
+            app.on_find()
+            pump(1, lambda: app.st["busy"])
+            pump(120, lambda: not app.st["busy"])
+            self.assertEqual(app.st["kind"], "video")
+            app.folder_var.set(self.tmp)
+            app.name_var.set("window_out")
+            app.up_on_var.set(True)
+            app.depth_var.set("8-bit")
+            app.render_btn.invoke()
+            pump(1, lambda: app.st["busy"])
+            pump(300, lambda: not app.st["busy"])
+            self.assertEqual(errors, [])
+            out = os.path.join(self.tmp, "window_out.mp4")
+            self.assertTrue(os.path.isfile(out), app.status_var.get())
 
 
 if __name__ == "__main__":

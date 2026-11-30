@@ -12,34 +12,33 @@ Windows only. Needs an NVIDIA graphics card.
 1. Windows 10 or 11.
 2. An NVIDIA GPU with a current driver. The render runs on the GPU (CUDA).
 3. Python 3.13 from python.org. Tick "Add python.exe to PATH" when installing.
-4. The Python packages, including PyTorch with CUDA (a download of several GB). In a terminal in the repo folder:
-
-       python -m pip install -r requirements.txt
-
-   `tools\advanced\setup.bat` checks the packages and can run this step for you.
-
+4. The Python packages, including PyTorch with CUDA (a download of several GB). On first run, `START HERE - LIU.bat`
+   (or `tools\advanced\setup.bat`) creates an isolated `.venv` inside the repo folder and installs `requirements.txt`
+   into it, leaving your system Python untouched. If [`uv`](https://docs.astral.sh/uv/) is on PATH, setup uses it
+   automatically for faster installs and shared wheel caching.
 5. ffmpeg and ffprobe on PATH. Install with `winget install Gyan.FFmpeg`, or download a Windows build from
    https://ffmpeg.org/download.html and add its `bin` folder to PATH. Check both in a new terminal:
 
        ffmpeg -version
        ffprobe -version
 
-6. Optional: `tkinterdnd2` for drag and drop onto the window (`python -m pip install tkinterdnd2`). Without it,
-   clicking the square still works.
+6. Optional: `tkinterdnd2` for drag and drop onto the window (`.venv\Scripts\python.exe -m pip install tkinterdnd2`).
+   Without it, clicking the square still works.
 
 The AI model files are not part of this repository. The window downloads each one the first time it is needed, after
 you say Yes (see "Model files").
 
 ## First run
 
-1. Double-click `tools\advanced\setup.bat`. It finds Python, checks the packages and ffmpeg, and asks
-   "Install the missing packages now? (y/N)". It installs nothing unless you answer y.
-2. Double-click `START HERE - LIU.bat`. The window checks the setup when it opens and lists anything missing, with
-   the fix.
-3. If the window does not open at all, run `python tools\scripts\gui.py` in a terminal. The terminal shows the reason.
+1. Double-click `START HERE - LIU.bat`. On first launch, it finds Python, checks ffmpeg/ffprobe, and asks to create a
+   local `.venv` and install the packages from `requirements.txt` (nothing is installed if you answer `n`). Once setup
+   finishes, the LIU window opens automatically.
+2. You can also run `tools\advanced\setup.bat` directly at any time to check packages, CUDA support, and ffmpeg.
+3. If the window does not open at all, run `.venv\Scripts\python.exe tools\scripts\gui.py` in a terminal. The terminal
+   shows the reason.
 
-To use a specific Python (for example a venv), set the environment variable `SMOOTH_PYTHON` to its `python.exe`.
-Without it, the launcher uses `python` from PATH.
+To use an existing Python environment instead of creating `.venv` (for example another venv that already has PyTorch
+with CUDA), set the environment variable `SMOOTH_PYTHON` to its `python.exe`.
 
 ## Using the window
 
@@ -68,8 +67,8 @@ Cancel stops a render and deletes the partial file. Closing the window during a 
   free the space; the window downloads them again when needed.
 - You can also place a file there by hand, with exactly the file name in the table.
 - Other upscale models: a `.pth`, `.pt` or `.safetensors` file in `tools\upscale-models` whose name contains "anime" or
-  "real" is listed under that style. Files are read with safe settings only (no pickled code). Their licences are your
-  responsibility.
+  "real" is checked with safe settings only (no pickled code) and shown in the Style hover tooltip. Rendering uses
+  the built-in models in the table above. Their licences are your responsibility.
 
 ## Output and files
 

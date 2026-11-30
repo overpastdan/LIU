@@ -21,13 +21,14 @@ SMALL_W, SMALL_H = 160, 90
 CHUNK = 512
 MIN_MOTION = 0.5
 MIN_GAP = 8
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def load_gray(src):
     """all frames of src as uint8 array (n, SMALL_H, SMALL_W)."""
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", src, "-map", "0:v:0", "-fps_mode", "passthrough",
            "-vf", f"scale={SMALL_W}:{SMALL_H}:flags=area,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"]
-    raw = subprocess.run(cmd, check=True, capture_output=True).stdout
+    raw = subprocess.run(cmd, check=True, capture_output=True, creationflags=NO_WINDOW).stdout
     return np.frombuffer(raw, np.uint8).reshape(-1, SMALL_H, SMALL_W)
 
 
@@ -53,6 +54,8 @@ def find_top(frames, fps, lo_s=None, hi_s=None, k=5, progress=lambda pct: None):
     grey change over the loop's L consecutive pairs (wrap pair included). Candidates with motion < MIN_MOTION are
     dropped. Returns [] if the clip is too short or nothing passes."""
     n = len(frames)
+    if n < 2 or fps <= 0:
+        return []
     if lo_s is None or hi_s is None:
         lo_s, hi_s = length_range(n, fps)
     lengths = range(max(2, int(lo_s * fps)), min(n - 1, int(hi_s * fps)) + 1)
@@ -98,6 +101,9 @@ def find_loop(frames, fps, lo_s=None, hi_s=None, progress=lambda pct: None):
 
 
 def main():
+    if len(sys.argv) < 3:
+        print("usage: python -E -P loopfind.py <src> <fps> [lo_s hi_s]", file=sys.stderr)
+        sys.exit(2)
     src, fps = sys.argv[1], float(sys.argv[2])
     lo_s = float(sys.argv[3]) if len(sys.argv) > 4 else None
     hi_s = float(sys.argv[4]) if len(sys.argv) > 4 else None

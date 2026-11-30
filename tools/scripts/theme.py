@@ -56,29 +56,12 @@ def resolve_theme(choice):
     return "light" if windows_prefers_light() else "dark"
 
 
-def rel_luminance(hex_colour):
-    """WCAG relative luminance of a #rrggbb colour (0 = black, 1 = white)."""
-    h = hex_colour.lstrip('#')
-    out = 0.0
-    for coef, i in ((0.2126, 0), (0.7152, 2), (0.0722, 4)):
-        c = int(h[i:i + 2], 16) / 255
-        out += coef * (c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4)
-    return out
-
-
-def contrast_ratio(colour_a, colour_b):
-    """WCAG contrast ratio between two #rrggbb colours (1.0 to 21.0)."""
-    la, lb = rel_luminance(colour_a), rel_luminance(colour_b)
-    hi, lo = max(la, lb), min(la, lb)
-    return (hi + 0.05) / (lo + 0.05)
-
-
 def setup_style(root, pal):
     """Apply one palette (a dict from THEMES) to the window: every ttk style and the root background.
 
     To add a theme: copy one entry in THEMES, change the colours (keep every key), then add its name to THEME_CHOICES
-    and to resolve_theme(). Nothing else changes: all colours on screen are read from the palette, and apply_theme()
-    in build() recolours the existing widgets when the theme is switched.
+    and to resolve_theme(). Nothing else changes: all colours on screen are read from the palette, and App.apply_theme()
+    recolours the existing widgets when the theme is switched.
     """
     style = ttk.Style(root)
     if style.theme_use() != "clam":
@@ -120,18 +103,6 @@ def setup_style(root, pal):
                   foreground=[("disabled", p["dis_fg"])], selectbackground=[("readonly", p["input"])],
                   selectforeground=[("readonly", p["ink"])])
 
-    style.configure("Card.TLabelframe", background=p["card"], bordercolor=p["border"], lightcolor=p["card"],
-                    darkcolor=p["border"])
-    style.configure("Card.TLabelframe.Label", background=p["card"], foreground=p["ink"],
-                    font=(FONT, SIZES["title"], "bold"))
-    style.configure("Card.TFrame", background=p["card"])
-    style.configure("Card.TLabel", background=p["card"], foreground=p["ink"])
-    for name in ("Card.TCheckbutton", "Card.TRadiobutton"):
-        style.configure(name, background=p["card"], foreground=p["ink"], indicatorbackground=p["input"],
-                        indicatorforeground=p["ink"], focuscolor=p["accent"])
-        style.map(name, background=[("active", p["card"])], foreground=[("disabled", p["dis_fg"])],
-                  indicatorbackground=[("disabled", p["dis_bg"]), ("selected", p["accent"])],
-                  indicatorforeground=[("selected", p["accent_text"])])
     style.configure("Hint.TLabel", background=p["page"], foreground=p["muted"], font=(FONT, SIZES["hint"]))
     style.configure("Section.TLabel", background=p["page"], foreground=p["ink"], font=(FONT, SIZES["section"], "bold"))
     for prefix, bg in (("Zone", p["zone"]), ("More", p["zone_more"])):

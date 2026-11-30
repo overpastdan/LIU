@@ -44,6 +44,7 @@ PROJECT = os.path.dirname(TOOLS)
 sys.path.insert(0, os.path.join(TOOLS, "rife-torch"))
 
 ENV = os.environ.get
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 OUT_FPS = int(ENV("OUT_FPS", "240"))
 RES = int(ENV("RES", "1440"))
 OUT_W = OUT_H = 0
@@ -58,23 +59,36 @@ PROGRESS = os.path.join(PROJECT, "work", "progress.json")
 
 def report(name, stage, done, total, t_start):
     """Write the live progress that the window reads. A write problem never stops a render."""
+    tmp = f"{PROGRESS}.{os.getpid()}.tmp"
     try:
         os.makedirs(os.path.dirname(PROGRESS), exist_ok=True)
         el = time.time() - t_start
         eta = el / done * (total - done) if done else 0.0
-        tmp = PROGRESS + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"name": name, "stage": stage, "done": done, "total": total, "elapsed": round(el, 1),
                        "eta": round(eta, 1), "time": time.time()}, f)
         os.replace(tmp, PROGRESS)
     except OSError:
-        pass
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
 
 
 def probe(src):
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate",
-                          "-of", "csv=p=0", src], check=True, capture_output=True, text=True).stdout.strip().split(",")
-    return int(out[0]), int(out[1]), Fraction(out[2])
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate",
+                        "-of", "json", src], capture_output=True, text=True, creationflags=NO_WINDOW)
+    if p.returncode != 0:
+        raise RuntimeError(f"ffprobe failed (exit {p.returncode}): {(p.stderr or '').strip()[:300]}")
+    info = json.loads(p.stdout)["streams"][0]
+    rate = info.get("avg_frame_rate") or ""
+    if not rate or rate == "0/0":
+        rate = info.get("r_frame_rate") or "30/1"
+    if rate == "0/0":
+        rate = "30/1"
+    return int(info["width"]), int(info["height"]), Fraction(rate)
 
 
 def decode(src, start, end, w, h):
@@ -82,7 +96,11 @@ def decode(src, start, end, w, h):
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", src, "-map", "0:v:0", "-fps_mode", "passthrough",
            "-vf", f"select='between(n\\,{start}\\,{end-1})',scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-    raw = subprocess.run(cmd, check=True, capture_output=True).stdout
+    p = subprocess.run(cmd, capture_output=True, creationflags=NO_WINDOW)
+    if p.returncode != 0:
+        err = (p.stderr or b"").decode("utf-8", "replace").strip()[:400]
+        raise RuntimeError(f"ffmpeg decode failed (exit {p.returncode}): {err}")
+    raw = p.stdout
     n = len(raw) // (w * h * 3)
     if n != end - start:
         raise RuntimeError(f"decoded {n} frames, expected {end - start}: check the start and end frame numbers")
@@ -100,14 +118,9 @@ def load_net(path):
     import spandrel_extra_arches
     spandrel_extra_arches.install(ignore_duplicates=True)
     try:
-        if path.endswith(".safetensors"):
-            from safetensors.torch import load_file
-            sd = load_file(path)
-        else:
-            sd = torch.load(path, map_location="cpu", weights_only=True)
-    except Exception as e:
-        raise RuntimeError(f"refused: {os.path.basename(path)} cannot be read with safe settings "
-                           f"({type(e).__name__}: {e})") from e
+        sd = models.read_weights(path)
+    except models.ModelLoadError as e:
+        raise RuntimeError(str(e)) from e
     for k in ("params_ema", "params", "state_dict", "model"):
         if isinstance(sd, dict) and k in sd and isinstance(sd[k], dict):
             sd = sd[k]
@@ -174,14 +187,16 @@ def encoders(prefix, w, h, fps, audio=None):
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *raw_in, *aud_in, *aud_map,
              "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
              "-c:v", "libx264", "-preset", "faster" if fast else "slow", "-crf", "15" if fast else "13",
-             "-tune", "animation", "-profile:v", "high", *tags, prefix + ".mp4"], stdin=subprocess.PIPE))
+             "-tune", "animation", "-profile:v", "high", *tags, prefix + ".mp4"],
+            stdin=subprocess.PIPE, creationflags=NO_WINDOW))
     if ENCODES in ("both", "10bit"):
+        use_x265 = ENV("ENCODER") == "x265" or (ENV("ENCODER") is None and min(w, h) < 256)
         procs.append(subprocess.Popen(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", *raw_in, *aud_in, *aud_map,
              "-vf", "format=gbrp16le,deband=1thr=0.02:2thr=0.02:3thr=0.02:range=16:blur=1,"
                     "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p10le",
-             *(HEVC_X265 if ENV("ENCODER", "nvenc") == "x265" else HEVC_NVENC), *tags, prefix + "_10bit.mp4"],
-            stdin=subprocess.PIPE))
+             *(HEVC_X265 if use_x265 else HEVC_NVENC), *tags, prefix + "_10bit.mp4"],
+            stdin=subprocess.PIPE, creationflags=NO_WINDOW))
     return procs
 
 
@@ -200,9 +215,11 @@ def write_stats(src, out_dir):
     crit = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 100, 1e-6)
     diffs, cam = [], []
     g_prev = prev = None
-    with subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", src, "-map", "0:v:0",
-                           "-fps_mode", "passthrough", "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=gray",
-                           "-f", "rawvideo", "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE, bufsize=w * h * 4) as dec:
+    dec = subprocess.Popen(["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", src, "-map", "0:v:0",
+                            "-fps_mode", "passthrough", "-vf", "scale=in_color_matrix=bt709:in_range=tv,format=gray",
+                            "-f", "rawvideo", "-pix_fmt", "gray", "-"], stdout=subprocess.PIPE, bufsize=w * h * 4,
+                           creationflags=NO_WINDOW)
+    try:
         while True:
             buf = dec.stdout.read(w * h)
             if len(buf) < w * h:
@@ -222,6 +239,12 @@ def write_stats(src, out_dir):
                     res, zoom = raw_d, 1.0
                 cam.append([round(raw_d, 3), round(res, 3), round(zoom, 4)])
             g_prev, prev = g, cur
+    finally:
+        if dec.poll() is None:
+            dec.kill()
+        if dec.stdout and not dec.stdout.closed:
+            dec.stdout.close()
+        dec.wait()
     with open(os.path.join(out_dir, "diffs.json"), "w") as f:
         json.dump(diffs, f)
     with open(os.path.join(out_dir, "camres.json"), "w") as f:
@@ -254,6 +277,10 @@ def main():
         print(__doc__)
         sys.exit(2)
     mode, src, prefix, start, end = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
+    if start < 0 or end <= start:
+        raise ValueError(f"invalid frame range [{start}, {end})")
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA is not available: LIU requires an NVIDIA GPU and a CUDA build of PyTorch.")
     os.makedirs(os.path.dirname(prefix) or ".", exist_ok=True)
     cuts_g = [int(c) for c in (sys.argv[6] if len(sys.argv) > 6 else "").split(",") if c]
     t0 = time.time()
@@ -275,9 +302,11 @@ def main():
         uniq = build_unique(n, start, diffs, cam, cuts, mode == "loop")
     else:
         uniq = None
+    aud_src = ENV("AUDIO_SRC") or src
+    aud_start = float(ENV("AUDIO_START")) if ENV("AUDIO_START") else float(start / fps)
     if not INTERPOLATE:
         jobs = passthrough_jobs(n)
-        audio = (src, float(start / fps), float(len(jobs) / OUT_FPS))
+        audio = (aud_src, aud_start, float(len(jobs) / OUT_FPS))
     elif mode == "loop":
         n_out = int(ENV("N_OUT")) if ENV("N_OUT") else round(n * OUT_FPS / fps)
         jobs = loop_jobs(frames, uniq, n, n_out * BLUR, fps)
@@ -285,7 +314,7 @@ def main():
     else:
         step = fps / OUT_FPS
         jobs = linear_jobs(uniq, cuts, n, step / BLUR, 0, math.ceil(n / step) * BLUR)
-        audio = (src, float(start / fps), len(jobs) / BLUR / OUT_FPS)
+        audio = (aud_src, aud_start, len(jobs) / BLUR / OUT_FPS)
     stats_txt = (f"{len(uniq) - (mode == 'loop')} unique drawings, held-frame cutoff {DUP_T:.2f}" if INTERPOLATE
                  else "pass-through, no frame statistics")
     print(f"{mode}: {n} source frames ({stats_txt}), "
@@ -299,6 +328,7 @@ def main():
         rife = RIFE("4.26.heavy", cache_frames=8)
     procs = encoders(prefix, OUT_W, OUT_H, OUT_FPS, audio)
     qs = [queue.Queue(maxsize=16) for _ in procs]
+    encoder_failed = threading.Event()
 
     def feeder(p, q):
         broken = False
@@ -310,11 +340,12 @@ def main():
                 continue
             try:
                 p.stdin.write(b)
-            except BrokenPipeError:
+            except (BrokenPipeError, OSError):
                 broken = True
+                encoder_failed.set()
         try:
             p.stdin.close()
-        except BrokenPipeError:
+        except (BrokenPipeError, OSError):
             pass
 
     threads = [threading.Thread(target=feeder, args=(p, q), daemon=True) for p, q in zip(procs, qs)]
@@ -325,41 +356,61 @@ def main():
     bad = 0
     t1 = time.time()
     last_report = 0.0
-    report(os.path.basename(prefix), "rendering", 0, len(jobs), t1)
-    with torch.inference_mode():
-        for k, (a, b, s) in enumerate(jobs):
-            if time.time() - last_report > 0.5:
-                report(os.path.basename(prefix), "rendering", k, len(jobs), t1)
-                last_report = time.time()
-            if b is None:
-                y = up.get(a)
-            else:
-                y = rife.interpolate_t(a, up.get(a), b, up.get(b), remap(s))
-                yl = (y.float() * lum).sum(1)
-                if float(yl.max() - yl.min()) < 6 / 255:
-                    bad += 1
-                    y = rife.interpolate_t(a, up.get(a), b, up.get(b), min(max(remap(s), 0.1), 0.9))
-            if BLUR > 1:
-                lin = y.float().pow(2.2)
-                acc = lin if k % BLUR == 0 else acc + lin
-                if (k + 1) % BLUR:
-                    continue
-                y = (acc / BLUR).pow(1 / 2.2)
-            frame = (y[0].float().permute(1, 2, 0) * 255).round_().to(torch.uint8).cpu().numpy().tobytes()
+    sent_done = False
+    try:
+        report(os.path.basename(prefix), "rendering", 0, len(jobs), t1)
+        with torch.inference_mode():
+            for k, (a, b, s) in enumerate(jobs):
+                if encoder_failed.is_set():
+                    break
+                if time.time() - last_report > 0.5:
+                    report(os.path.basename(prefix), "rendering", k, len(jobs), t1)
+                    last_report = time.time()
+                if b is None:
+                    y = up.get(a)
+                else:
+                    y = rife.interpolate_t(a, up.get(a), b, up.get(b), remap(s))
+                    yl = (y.float() * lum).sum(1)
+                    if float(yl.max() - yl.min()) < 6 / 255:
+                        bad += 1
+                        y = rife.interpolate_t(a, up.get(a), b, up.get(b), min(max(remap(s), 0.1), 0.9))
+                if BLUR > 1:
+                    lin = y.float().pow(2.2)
+                    acc = lin if k % BLUR == 0 else acc + lin
+                    if (k + 1) % BLUR:
+                        continue
+                    y = (acc / BLUR).pow(1 / 2.2)
+                frame = (y[0].float().permute(1, 2, 0) * 255).round_().to(torch.uint8).cpu().numpy().tobytes()
+                for q in qs:
+                    q.put(frame)
+                if (k + 1) % 250 == 0:
+                    print(f"  {k+1}/{len(jobs)}  {time.time()-t1:.0f}s", flush=True)
+        t_gpu = time.time() - t1
+        report(os.path.basename(prefix), "finishing encodes", len(jobs), len(jobs), t1)
+        for q in qs:
+            q.put(None)
+        sent_done = True
+        for th in threads:
+            th.join()
+        for p in procs:
+            if p.wait() != 0:
+                report(os.path.basename(prefix), "FAILED (encoder)", len(jobs), len(jobs), t1)
+                raise RuntimeError("encoder failed")
+    finally:
+        if not sent_done:
             for q in qs:
-                q.put(frame)
-            if (k + 1) % 250 == 0:
-                print(f"  {k+1}/{len(jobs)}  {time.time()-t1:.0f}s", flush=True)
-    t_gpu = time.time() - t1
-    report(os.path.basename(prefix), "finishing encodes", len(jobs), len(jobs), t1)
-    for q in qs:
-        q.put(None)
-    for th in threads:
-        th.join()
-    for p in procs:
-        if p.wait() != 0:
-            report(os.path.basename(prefix), "FAILED (encoder)", len(jobs), len(jobs), t1)
-            raise RuntimeError("encoder failed")
+                while not q.empty():
+                    try:
+                        q.get_nowait()
+                    except queue.Empty:
+                        break
+                q.put(None)
+            for th in threads:
+                th.join(timeout=5)
+            for p in procs:
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
     t_all = time.time() - t0
     report(os.path.basename(prefix), "done", len(jobs), len(jobs), t1)
     print(f"DONE: {len(jobs) // BLUR} frames | GPU stage {t_gpu:.1f}s (incl. waiting for encoders) | total {t_all:.1f}s | "

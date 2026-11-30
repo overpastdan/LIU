@@ -138,7 +138,8 @@ class TutorialMixin:
 
     def ask_first_run(self):
         """The first launch only: an in-app 'Welcome to LIU' card with Skip (quiet) and Go (accent)."""
-        if self.st["welcome"] is not None or not should_offer_tutorial({"tutorial_seen": self.st["tutorial_seen"]}):
+        if (self.st["welcome"] is not None or self.st["tutorial"] is not None
+                or not should_offer_tutorial({"tutorial_seen": self.st["tutorial_seen"]})):
             return
         pal = self.st["pal"]
         card = ttk.Frame(self.root, style="ZoneBox.TFrame", padding=16)

@@ -155,6 +155,58 @@ class EnsureChainCauseTests(_TempModelDir):
             models.ensure_chain(["manual_test"], lambda m: asked.append(m) or True)
         self.assertEqual(asked, [])
 
+    def test_non_https_redirect_is_refused(self):
+        class _Resp:
+            headers = {}
+
+            def geturl(self):
+                return "http://insecure.example.invalid/x.pth"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        models.urlopen = lambda url, timeout=60: _Resp()
+        dest = pathlib.Path(self.dir) / "x.pth"
+        with self.assertRaises(RuntimeError) as ctx:
+            models._download("https://example.invalid/x.pth", dest, None)
+        self.assertIn("non-https redirect", str(ctx.exception))
+        self.assertFalse(dest.with_name("x.pth.part").exists())
+
+    def test_cancel_mid_download_deletes_part_and_propagates(self):
+        class _Resp:
+            headers = {"Content-Length": "100"}
+
+            def geturl(self):
+                return "https://example.invalid/x.pth"
+
+            def read(self, n):
+                return b"x" * 10
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        calls = [0]
+
+        def cancelled():
+            calls[0] += 1
+            return calls[0] >= 2
+
+        models.urlopen = lambda url, timeout=60: _Resp()
+        dest = pathlib.Path(self.dir) / "y.pth"
+        with self.assertRaises(RuntimeError) as ctx:
+            models._download("https://example.invalid/y.pth", dest, None, is_cancelled=cancelled)
+        self.assertEqual(str(ctx.exception), "download cancelled")
+        self.assertFalse(dest.with_name("y.pth.part").exists())
+        with self.assertRaises(RuntimeError) as ctx2:
+            models.ensure_chain(["animevideo"], lambda m: True, is_cancelled=lambda: True)
+        self.assertEqual(str(ctx2.exception), "download cancelled")
+
 
 class RifeEntryTests(unittest.TestCase):
     def test_rife_lives_in_the_rife_folder(self):

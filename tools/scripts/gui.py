@@ -41,7 +41,7 @@ from tutorial import TutorialMixin
 from theme import (FONT, SIZES, THEMES, THEME_CHOICES, resolve_theme, set_enabled, setup_style)
 from helpers import (clean_settings, default_output_name, display_frame, environment_problems, existing_outputs,
     fps_hint, hover_text, input_kind, load_settings, output_size_text, parse_fps, progress_percent_text,
-    read_progress, save_settings, style_row_state, upscale_keys)
+    read_progress, save_settings, style_row_state, upscale_keys, validate_output_name)
 from workers import (cancel_job, fit_box, new_control, run_find, run_job, run_probe, run_source_thumb, run_thumbs)
 
 try:
@@ -67,10 +67,6 @@ try:
 except Exception:
     MAIN_MONITOR = None
 DETECTED_HZ = MAIN_MONITOR[2] if MAIN_MONITOR and MAIN_MONITOR[2] else None
-_fps_base = [240, 144, 120, 60]
-if DETECTED_HZ and DETECTED_HZ not in _fps_base:
-    _fps_base = sorted(_fps_base + [DETECTED_HZ], reverse=True)
-FPS_CHOICES = [str(v) for v in _fps_base]
 FPS_DEFAULT = str(DETECTED_HZ or 240)
 OUTPUT_HEIGHT = str(MAIN_MONITOR[1]) if MAIN_MONITOR else "1440"
 
@@ -129,7 +125,7 @@ PREV_W, PREV_H = 240, 135
 
 
 class App(TutorialMixin, TimelineMixin):
-    """Builds the window. Returns a dict with the widgets and state, so a test can drive it."""
+    """The main LIU window. Build via build(root) to get widget/state handles for tests."""
 
     def __init__(self, root):
         self.root = root
@@ -156,11 +152,12 @@ class App(TutorialMixin, TimelineMixin):
         self.root.title("LIU")
         self.root.minsize(760, 520)
         self.events = queue.Queue()
-        self.st = {"token": 0, "src": "", "kind": "video", "job": None, "total": 0, "fps": 0.0, "start": 0, "end": 0, "drag": None,
+        self._applied_theme = None
+        self.st = {"token": 0, "src": "", "kind": "", "job": None, "total": 0, "fps": 0.0, "start": 0, "end": 0, "drag": None,
               "thumbs": [], "src_img": None, "busy": False,
-              "tl_w": 600, "name_user": False, "setting_name": False, "last_prefix": "",
+              "tl_w": 600, "name_user": False, "setting_name": False,
               "pw": PREV_W, "ph": PREV_H, "pal": THEMES["light"],
-              "ctl": None, "job_since": 0.0, "last_out": "", "kind": "", "focus": "start",
+              "ctl": None, "job_since": 0.0, "last_out": "", "focus": "start",
               "style_opts": None, "style_ui": {}, "style_pick": {}}
         saved = clean_settings(load_settings(), FPS_DEFAULT)
         self.st["more_open"] = saved["more_open"]
@@ -185,7 +182,7 @@ class App(TutorialMixin, TimelineMixin):
         self.res_var = tk.StringVar(value=output_size_text(OUTPUT_HEIGHT, MAIN_MONITOR is not None))
         self.status_var = tk.StringVar(value="Drop a video or GIF to start.")
         self.range_var = tk.StringVar(value="")
-        self.kind_var = tk.StringVar(value="Type: Video")
+        self.kind_var = tk.StringVar(value="")
         self.src_name_var = tk.StringVar(value="")
         self.out_fmt_var = tk.StringVar(value="MP4 video")
         self.find_var = tk.StringVar(value="Find best loop point")
@@ -208,8 +205,16 @@ class App(TutorialMixin, TimelineMixin):
         main_win = self.scroll_area.create_window((0, 0), window=self.main, anchor="nw")
         self.main.bind("<Configure>", lambda e: self.scroll_area.configure(scrollregion=self.scroll_area.bbox("all")))
         self.scroll_area.bind("<Configure>", lambda e: self.scroll_area.itemconfigure(main_win, width=e.width))
-        self.root.bind_all("<MouseWheel>", lambda e: self.scroll_area.yview_scroll(int(-e.delta / 120), "units"))
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel)
         self.main.columnconfigure(0, weight=1)
+
+    def _on_mousewheel(self, e):
+        if e.widget is getattr(self, "log", None) or e.delta == 0:
+            return
+        if self.scroll_area.yview() == (0.0, 1.0):
+            return
+        step = int(-e.delta / 120) or (-1 if e.delta > 0 else 1)
+        self.scroll_area.yview_scroll(step, "units")
 
     def _build_header(self):
         """Title, Tutorial button and Theme menu."""
@@ -329,7 +334,7 @@ class App(TutorialMixin, TimelineMixin):
         self.more_body = ttk.Frame(self.edit, style="More.TFrame", padding=(12, 12, 12, 0))
         self.more_body.grid(row=8, column=0, sticky="ew", pady=(8, 0))
         self.more_body.columnconfigure(1, weight=1)
-        self.LABEL_W = 15
+        LABEL_W = 15
         ttk.Label(self.more_body, text="Style (Upscale)", style="More.Section.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
         self.up_row = ttk.Frame(self.more_body, style="More.TFrame")
@@ -339,21 +344,21 @@ class App(TutorialMixin, TimelineMixin):
         ttk.Button(self.up_row, text="?", width=2, command=lambda: self.show_help("upscale")).pack(side="left", padx=6)
         self.style_row = ttk.Frame(self.more_body, style="More.TFrame")
         self.style_row.grid(row=2, column=0, columnspan=2, sticky="w", pady=(0, 16))
-        ttk.Label(self.style_row, text="Style", width=self.LABEL_W, anchor="w", style="More.TLabel").pack(side="left", padx=(0, 12))
+        ttk.Label(self.style_row, text="Style", width=LABEL_W, anchor="w", style="More.TLabel").pack(side="left", padx=(0, 12))
         model_row = ttk.Frame(self.style_row, style="More.TFrame")
         model_row.pack(side="left")
-        for self.text in ("Anime", "Real"):
+        for text in ("Anime", "Real"):
             holder = ttk.Frame(model_row, style="More.TFrame")
             holder.pack(side="left", padx=(0, 16))
-            self.rb = ttk.Radiobutton(holder, text=self.text, value=self.text, variable=self.up_choice_var, style="More.TRadiobutton")
-            self.rb.pack(side="left")
+            rb = ttk.Radiobutton(holder, text=text, value=text, variable=self.up_choice_var, style="More.TRadiobutton")
+            rb.pack(side="left")
             cvar = tk.StringVar(value="")
             cb = ttk.Combobox(holder, textvariable=cvar, state="readonly", width=34)
-            cb.bind("<<ComboboxSelected>>", lambda _e, n=self.text: self.on_style_pick(n))
-            self.st["style_ui"][self.text] = {"rb": self.rb, "cb": cb, "var": cvar}
-            self.up_rb.append(self.rb)
-            self.attach_tip(self.rb, lambda n=self.text: self.style_tip(n))
-            self.attach_tip(cb, lambda n=self.text: self.style_tip(n))
+            cb.bind("<<ComboboxSelected>>", lambda _e, n=text: self.on_style_pick(n))
+            self.st["style_ui"][text] = {"rb": rb, "cb": cb, "var": cvar}
+            self.up_rb.append(rb)
+            self.attach_tip(rb, lambda n=text: self.style_tip(n))
+            self.attach_tip(cb, lambda n=text: self.style_tip(n))
         ttk.Button(model_row, text="Refresh", command=self.refresh_styles).pack(side="left", padx=(0, 6))
         ttk.Button(model_row, text="?", width=2, command=lambda: self.show_help("model")).pack(side="left")
         ttk.Label(self.more_body, text="Motion (Interpolation)", style="More.Section.TLabel").grid(
@@ -363,7 +368,7 @@ class App(TutorialMixin, TimelineMixin):
         ttk.Checkbutton(self.interp_row, text="Interpolate frames", variable=self.interp_var,
                         style="More.TCheckbutton").pack(side="left")
         ttk.Button(self.interp_row, text="?", width=2, command=lambda: self.show_help("interp")).pack(side="left", padx=6)
-        ttk.Label(self.more_body, text="Smoothness", width=self.LABEL_W, anchor="w", style="More.TLabel").grid(
+        ttk.Label(self.more_body, text="Smoothness", width=LABEL_W, anchor="w", style="More.TLabel").grid(
             row=5, column=0, sticky="nw", padx=(0, 12), pady=(0, 4))
         self.fps_row = ttk.Frame(self.more_body, style="More.TFrame")
         self.fps_row.grid(row=5, column=1, sticky="w", pady=(0, 4))
@@ -397,37 +402,37 @@ class App(TutorialMixin, TimelineMixin):
         """Zone 3: name, folder, file type, colour quality, and the Render bar."""
         zone3 = self.make_zone(3, 24)
         self.zone_header(zone3, "3  Output")
+        LABEL_W = 15
         self.out_sec = ttk.Frame(zone3, style="Zone.TFrame")
         self.out_sec.grid(row=1, column=0, sticky="ew")
         self.out_sec.columnconfigure(1, weight=1)
-        ttk.Label(self.out_sec, text="Output name", width=self.LABEL_W, anchor="w", style="Zone.TLabel").grid(
+        ttk.Label(self.out_sec, text="Output name", width=LABEL_W, anchor="w", style="Zone.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 12), pady=4)
         self.name_entry = ttk.Entry(self.out_sec, textvariable=self.name_var)
         self.name_entry.grid(row=0, column=1, sticky="ew", pady=4)
         self.reset_btn = ttk.Button(self.out_sec, text="Reset name", command=self.on_reset_name)
         self.reset_btn.grid(row=0, column=2, padx=(8, 0), pady=4)
-        ttk.Label(self.out_sec, text="Save to", width=self.LABEL_W, anchor="w", style="Zone.TLabel").grid(
+        ttk.Label(self.out_sec, text="Save to", width=LABEL_W, anchor="w", style="Zone.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, 12), pady=4)
         ttk.Entry(self.out_sec, textvariable=self.folder_var, state="readonly").grid(row=1, column=1, sticky="ew", pady=4)
         self.folder_btn = ttk.Button(self.out_sec, text="Change...", command=self.on_change_folder)
         self.folder_btn.grid(row=1, column=2, padx=(8, 0), pady=4)
-        ttk.Label(self.out_sec, text="File type", width=self.LABEL_W, anchor="w", style="Zone.TLabel").grid(
+        ttk.Label(self.out_sec, text="File type", width=LABEL_W, anchor="w", style="Zone.TLabel").grid(
             row=2, column=0, sticky="w", padx=(0, 12), pady=4)
         fmt_row = ttk.Frame(self.out_sec, style="Zone.TFrame")
         fmt_row.grid(row=2, column=1, columnspan=2, sticky="w", pady=4)
-        fmt_rbs = []
-        for self.text in ("MP4 video", "GIF animation"):
-            self.rb = ttk.Radiobutton(fmt_row, text=self.text, value=self.text, variable=self.out_fmt_var, style="Zone.TRadiobutton")
-            self.rb.pack(side="left", padx=(0, 16))
-            self.fps_widgets.append(self.rb)
-        ttk.Label(self.out_sec, text="Colour quality", width=self.LABEL_W, anchor="w", style="Zone.TLabel").grid(
+        for text in ("MP4 video", "GIF animation"):
+            rb = ttk.Radiobutton(fmt_row, text=text, value=text, variable=self.out_fmt_var, style="Zone.TRadiobutton")
+            rb.pack(side="left", padx=(0, 16))
+            self.fps_widgets.append(rb)
+        ttk.Label(self.out_sec, text="Colour quality", width=LABEL_W, anchor="w", style="Zone.TLabel").grid(
             row=3, column=0, sticky="w", padx=(0, 12), pady=4)
         depth_row = ttk.Frame(self.out_sec, style="Zone.TFrame")
         depth_row.grid(row=3, column=1, columnspan=2, sticky="w", pady=4)
-        for self.text in ("10-bit", "8-bit"):
-            self.rb = ttk.Radiobutton(depth_row, text=self.text, value=self.text, variable=self.depth_var, style="Zone.TRadiobutton")
-            self.rb.pack(side="left", padx=(0, 14))
-            self.fps_widgets.append(self.rb)
+        for text in ("10-bit", "8-bit"):
+            rb = ttk.Radiobutton(depth_row, text=text, value=text, variable=self.depth_var, style="Zone.TRadiobutton")
+            rb.pack(side="left", padx=(0, 14))
+            self.fps_widgets.append(rb)
         ttk.Button(depth_row, text="?", width=2, command=lambda: self.show_help("depth")).pack(side="left")
         ttk.Label(self.out_sec, textvariable=self.res_var, style="Zone.Hint.TLabel", wraplength=460, justify="left").grid(
             row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
@@ -436,10 +441,10 @@ class App(TutorialMixin, TimelineMixin):
         bar = ttk.Frame(zone3, style="Zone.TFrame")
         bar.grid(row=2, column=0, sticky="ew", pady=(16, 0))
         bar.columnconfigure(1, weight=1)
-        self.pal0 = self.st["pal"]
+        pal0 = self.st["pal"]
         self.render_btn = tk.Button(bar, text="Render", command=self.on_render, font=(FONT, SIZES["render"], "bold"),
-                               fg=self.pal0["accent_text"], bg=self.pal0["dis_bg"], activeforeground=self.pal0["accent_text"],
-                               activebackground=self.pal0["accent_hover"], disabledforeground=self.pal0["dis_fg"],
+                               fg=pal0["accent_text"], bg=pal0["dis_bg"], activeforeground=pal0["accent_text"],
+                               activebackground=pal0["accent_hover"], disabledforeground=pal0["dis_fg"],
                                relief="flat", padx=36, pady=10, cursor="hand2", state="disabled")
         self.render_btn.pack(side="right")
         self.cancel_btn = ttk.Button(bar, text="Cancel", command=self.on_cancel)
@@ -450,13 +455,14 @@ class App(TutorialMixin, TimelineMixin):
 
     def _build_details(self):
         """The Details log under the zones."""
+        pal0 = self.st["pal"]
         det = ttk.Frame(self.main)
         det.grid(row=4, column=0, sticky="nsew", pady=(24, 0))
         det.columnconfigure(0, weight=1)
         det.rowconfigure(1, weight=1)
         ttk.Label(det, text="Details", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 8))
         self.log = tk.Text(det, height=6, wrap="word", state="disabled", font=("Consolas", SIZES["mono"]), relief="flat",
-                      bg=self.pal0["log"], fg=self.pal0["ink"], insertbackground=self.pal0["ink"])
+                      bg=pal0["log"], fg=pal0["ink"], insertbackground=pal0["ink"])
         scroll = ttk.Scrollbar(det, command=self.log.yview)
         self.log.configure(yscrollcommand=scroll.set)
         self.log.grid(row=1, column=0, sticky="nsew")
@@ -716,8 +722,9 @@ class App(TutorialMixin, TimelineMixin):
             return
         name = self.name_var.get().strip()
         folder = self.folder_var.get()
-        if not name:
-            messagebox.showerror("No name", "Type a name for the output file.", parent=self.root)
+        name_err = validate_output_name(name)
+        if name_err:
+            messagebox.showerror("Invalid name", name_err, parent=self.root)
             return
         if not os.path.isdir(folder):
             messagebox.showerror("No folder", "The folder to save to does not exist. Pick another one with Change.",
@@ -740,12 +747,14 @@ class App(TutorialMixin, TimelineMixin):
             fps_val = max(1, round(self.st["fps"] or 1))
         fmt = "gif" if self.out_fmt_var.get().startswith("GIF") else "mp4"
         depth = "8bit" if self.depth_var.get().startswith("8") else "10bit"
-        cfg = dict(res=OUTPUT_HEIGHT, src=src, kind=kind, keys=keys, fps=str(fps_val), loop=self.loop_var.get(), interp=interp, lock=lock,
+        cfg = dict(res=OUTPUT_HEIGHT, src=src, kind=kind, src_fps=self.st["fps"], keys=keys, fps=str(fps_val),
+                   loop=self.loop_var.get(), interp=interp, lock=lock,
                    start=self.st["start"], end=self.st["end"], prefix=prefix, fmt=fmt, depth=depth)
         existing = existing_outputs(prefix, fmt)
         if existing:
-            if not messagebox.askyesno("LIU", f"A file named {os.path.basename(existing[0])} already exists. "
-                                       "Replace it?", parent=self.root):
+            names = ", ".join(os.path.basename(p) for p in existing)
+            verb = "already exists" if len(existing) == 1 else "already exist"
+            if not messagebox.askyesno("LIU", f"{names} {verb}. Replace?", parent=self.root):
                 return
         shown = self.up_choice_var.get() if keys else "none"
         self.log_line(f"--- {'GIF' if kind == 'gif' else 'Video'} / Upscale: {shown} / "
@@ -771,8 +780,11 @@ class App(TutorialMixin, TimelineMixin):
                     self.refresh_style_row()
                     continue
                 if kind == "ask":
-                    _, _t, message, answer, asked = item
-                    answer[0] = messagebox.askyesno("Download upscaler", message, parent=self.root)
+                    _, tok, message, answer, asked = item
+                    if tok != self.st["token"] or (self.st["ctl"] and self.st["ctl"]["cancelled"]):
+                        answer[0] = False
+                    else:
+                        answer[0] = messagebox.askyesno("Download AI model", message, parent=self.root)
                     asked.set()
                     continue
                 if item[1] != self.st["token"]:
@@ -894,13 +906,15 @@ class App(TutorialMixin, TimelineMixin):
 
     def refresh_styles(self):
         """Re-list the upscaler files. Loading a model file takes a moment, so the check runs in a worker thread."""
+        tok = self.st["token"]
+
         def work():
             opts = {"anime": [], "real": []}
             if models is not None:
                 try:
                     opts = {"anime": models.list_options("anime"), "real": models.list_options("real")}
                 except Exception as e:
-                    self.events.put(("log", self.st["token"], f"Could not check the upscaler files: {e}"))
+                    self.events.put(("log", tok, f"Could not check the upscaler files: {e}"))
             self.events.put(("styles", opts))
         threading.Thread(target=work, daemon=True).start()
 
@@ -1015,7 +1029,9 @@ class App(TutorialMixin, TimelineMixin):
     def apply_theme(self, *_):
         """Recolour the whole window for the theme chosen in the Theme menu: ttk styles first, then the plain tk
         widgets and canvases, which are redrawn in the new colours."""
-        pal = THEMES[resolve_theme(self.theme_var.get())]
+        resolved = resolve_theme(self.theme_var.get())
+        self._applied_theme = resolved
+        pal = THEMES[resolved]
         self.st["pal"] = pal
         setup_style(self.root, pal)
         self.scroll_area.configure(bg=pal["page"])
@@ -1041,7 +1057,8 @@ class App(TutorialMixin, TimelineMixin):
 
     def on_focus_in(self, e):
         if e.widget is self.root and self.theme_var.get() == THEME_CHOICES[0]:
-            self.apply_theme()
+            if resolve_theme(self.theme_var.get()) != self._applied_theme:
+                self.apply_theme()
 
     def on_return(self, _e):
         try:

@@ -147,8 +147,28 @@ def step_handles(which, start, end, total, delta):
     return clamp_handles(start, end + delta, total)
 
 
-def frame_label(frame, total, fps):
-    return f"Frame {frame} of {total}  ({frame / (fps or 1.0):.2f} s)"
+_WIN_RESERVED = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+_WIN_ILLEGAL = set('<>:"/\\|?*')
+
+
+def validate_output_name(name):
+    """Return None when name is a safe output file stem, or a plain-language error string."""
+    s = str(name).strip() if name is not None else ""
+    if not s:
+        return "Type a name for the output file."
+    if "/" in s or "\\" in s or ".." in s:
+        return "Output name cannot contain folder separators (/ or \\) or '..'."
+    if any(ord(c) < 32 or c in _WIN_ILLEGAL for c in s):
+        return "Output name contains characters Windows does not allow in file names (< > : \" / \\ | ? *)."
+    if s in (".", "..") or s.endswith("."):
+        return "Output name cannot end with a dot."
+    if s.split(".")[0].upper() in _WIN_RESERVED:
+        return f"'{s}' is a reserved Windows device name. Choose a different name."
+    return None
 
 
 def display_frame(index):
@@ -223,14 +243,19 @@ def load_settings(path=None):
 def save_settings(data, path=None):
     """Write the settings file, creating its folder. Returns False instead of raising."""
     path = path or SETTINGS_FILE
+    tmp = f"{path}.{os.getpid()}.tmp"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
         os.replace(tmp, path)
         return True
     except Exception:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
         return False
 
 
@@ -285,7 +310,7 @@ def environment_problems():
     ffmpeg and ffprobe are looked up on PATH. Returns a list of problem lines (empty when all is well)."""
     python_error, missing = None, []
     try:
-        res = subprocess.run([config.PYTHON, "-I", "-c", _ENV_SCRIPT], capture_output=True, text=True, timeout=60,
+        res = subprocess.run([config.PYTHON, "-E", "-P", "-c", _ENV_SCRIPT], capture_output=True, text=True, timeout=60,
                              creationflags=config.NO_WINDOW)
         if res.returncode != 0:
             python_error = (res.stderr.strip().splitlines() or [f"exit code {res.returncode}"])[-1]

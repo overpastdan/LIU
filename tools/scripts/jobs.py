@@ -26,7 +26,7 @@ def out_size(w, h):
     if ENV("OUT_W") and ENV("OUT_H"):
         return int(ENV("OUT_W")), int(ENV("OUT_H"))
     k = min(RES * 16 / 9 / w, RES / h)
-    return round(w * k / 2) * 2, round(h * k / 2) * 2
+    return max(2, round(w * k / 2) * 2), max(2, round(h * k / 2) * 2)
 
 
 def build_unique(n, g0, diffs, cam, cuts, loop):
@@ -83,31 +83,32 @@ def loop_jobs(frames, uniq, L, n_out, fps):
         nseg = len(mv)
         mot = np.array([float(np.linalg.norm(cv2.calcOpticalFlowFarneback(
             small[segs[i][0]], small[segs[i][1]], None, 0.5, 4, 21, 4, 5, 1.1, 0), axis=2).mean()) for i in mv])
-        dur = np.array([segs[i][2] for i in mv], float)
-        mot = np.maximum(mot, 0.05 * mot.mean())
-        vel = mot / dur
-        sig = float(ENV("RETIME_SIGMA", "2.0"))
-        r = int(3 * sig)
-        ker = np.exp(-0.5 * (np.arange(-r, r + 1) / sig) ** 2)
-        ker /= ker.sum()
-        vs = np.array([sum(ker[j + r] * vel[(q + j) % nseg] for j in range(-r, r + 1)) for q in range(nseg)])
-        newd = (1 - retime) * dur + retime * (mot / vs)
-        cap, total = float(ENV("RETIME_MAX", "2.0")), dur.sum()
-        for _ in range(8):
-            newd = np.clip(newd * total / newd.sum(), dur / cap, dur * cap)
-        newd *= total / newd.sum()
-        lens = np.array([s[2] for s in segs], float)
-        lens[mv] = newd
-        cum = np.concatenate([[0.0], np.cumsum(lens)])
-        print(f"retime: speed variation {(vel.std()/vel.mean()):.2f} -> {((mot/newd).std()/(mot/newd).mean()):.2f}, "
-              f"biggest stretch {(newd/dur).max():.2f}x, squeeze {(dur/newd).max():.2f}x, pauses kept {len(segs) - nseg}", flush=True)
-        for k in range(n_out):
-            t = k * L / n_out
-            i = min(int(np.searchsorted(cum, t, side="right") - 1), len(segs) - 1)
-            a, b, _ = segs[i]
-            s = (t - cum[i]) / lens[i]
-            jobs.append((a, b, s) if b is not None and s > 1e-6 else (a, None, 0.0))
-        return jobs
+        if mot.mean() > 0:
+            dur = np.array([segs[i][2] for i in mv], float)
+            mot = np.maximum(mot, 0.05 * mot.mean())
+            vel = mot / dur
+            sig = float(ENV("RETIME_SIGMA", "2.0"))
+            r = int(3 * sig)
+            ker = np.exp(-0.5 * (np.arange(-r, r + 1) / sig) ** 2)
+            ker /= ker.sum()
+            vs = np.array([sum(ker[j + r] * vel[(q + j) % nseg] for j in range(-r, r + 1)) for q in range(nseg)])
+            newd = (1 - retime) * dur + retime * (mot / vs)
+            cap, total = float(ENV("RETIME_MAX", "2.0")), dur.sum()
+            for _ in range(8):
+                newd = np.clip(newd * total / newd.sum(), dur / cap, dur * cap)
+            newd *= total / newd.sum()
+            lens = np.array([s[2] for s in segs], float)
+            lens[mv] = newd
+            cum = np.concatenate([[0.0], np.cumsum(lens)])
+            print(f"retime: speed variation {(vel.std()/vel.mean()):.2f} -> {((mot/newd).std()/(mot/newd).mean()):.2f}, "
+                  f"biggest stretch {(newd/dur).max():.2f}x, squeeze {(dur/newd).max():.2f}x, pauses kept {len(segs) - nseg}", flush=True)
+            for k in range(n_out):
+                t = k * L / n_out
+                i = min(int(np.searchsorted(cum, t, side="right") - 1), len(segs) - 1)
+                a, b, _ = segs[i]
+                s = (t - cum[i]) / lens[i]
+                jobs.append((a, b, s) if b is not None and s > 1e-6 else (a, None, 0.0))
+            return jobs
     for k in range(n_out):
         t = Fraction(k * L, n_out)
         ai = bisect.bisect_right(uniq, t) - 1

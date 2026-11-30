@@ -12,6 +12,8 @@ CLI use: python -I lockcam.py <in.mp4> <out.mp4>
     Opens the frame picker first: drag a box over background that should stay still (not the subject), Enter.
 Stops without writing when the fit is clearly wrong (loop doesn't close, or the crop would exceed 1.5x).
 """
+import argparse
+import json
 import os
 import subprocess
 import sys
@@ -49,17 +51,33 @@ def _run(args):
 
 
 def _probe(src):
-    out = _run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height,avg_frame_rate",
-                "-of", "csv=p=0", src]).decode("utf-8", "replace").strip().split(",")
-    return int(out[0]), int(out[1]), out[2]
+    raw = _run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate",
+                "-of", "json", src])
+    info = json.loads(raw.decode("utf-8", "replace"))["streams"][0]
+    fps = info.get("avg_frame_rate") or ""
+    if not fps or fps == "0/0":
+        fps = info.get("r_frame_rate") or "30/1"
+    if fps == "0/0":
+        fps = "30/1"
+    return int(info["width"]), int(info["height"]), fps
 
 
-def _small_frames(path, w, h, first_only=False):
+def _select_prefix(start, end):
+    if start is not None and end is not None:
+        return f"select='between(n\\,{int(start)}\\,{int(end) - 1})',"
+    return ""
+
+
+def _small_frames(path, w, h, first_only=False, start=None, end=None):
     """Every frame (or only the first) scaled to w x h, gray, as float32 array (n, h, w)."""
     args = ["ffmpeg", "-loglevel", "error", "-i", path]
     if first_only:
         args += ["-frames:v", "1"]
-    args += ["-vf", f"scale={w}:{h}:flags=area,format=gray", "-f", "rawvideo", "-"]
+    elif start is not None and end is not None:
+        args += ["-fps_mode", "passthrough"]
+    vf = f"{'' if first_only else _select_prefix(start, end)}scale={w}:{h}:flags=area,format=gray"
+    args += ["-vf", vf, "-f", "rawvideo", "-"]
     raw = _run(args)
     return np.frombuffer(raw, np.uint8).reshape(-1, h, w).astype(np.float32)
 
@@ -70,22 +88,23 @@ def _fit_all(S, mask, k, progress, loop=True):
     from scipy.linalg import expm, logm
     S = S.astype(np.uint8)
     n, C, out = len(S), np.eye(3), [np.eye(3)]
+    steps = n if loop else max(1, n - 1)
     for i in range(1, n + 1 if loop else n):
         a, b = S[i - 1], S[i % n]
         pa = cv2.goodFeaturesToTrack(a, 800, 0.01, 8, mask=mask)
-        if pa is None:
-            pa = np.zeros((0, 1, 2), np.float32)
-        pb, st, _ = cv2.calcOpticalFlowPyrLK(a, b, pa, None, winSize=(21, 21), maxLevel=3)
-        ok = st[:, 0] == 1
         m = None
-        if ok.sum() >= 3:
-            m, _ = cv2.estimateAffinePartial2D(pa[ok], pb[ok], method=cv2.RANSAC, ransacReprojThreshold=1.0)
+        if pa is not None and len(pa) >= 3:
+            pb, st, _ = cv2.calcOpticalFlowPyrLK(a, b, pa, None, winSize=(21, 21), maxLevel=3)
+            if pb is not None and st is not None:
+                ok = st[:, 0] == 1
+                if ok.sum() >= 3:
+                    m, _ = cv2.estimateAffinePartial2D(pa[ok], pb[ok], method=cv2.RANSAC, ransacReprojThreshold=1.0)
         if m is None:
             m = np.eye(2, 3)
         C = np.vstack([m, [0, 0, 1]]) @ C
         out.append(C)
-        if progress and loop:
-            progress(int(40 * i / n))
+        if progress:
+            progress(int(40 * i / steps))
     if not loop:
         return out, None
     closure = (np.sqrt(abs(np.linalg.det(out[n][:2, :2]))), np.hypot(*out[n][:2, 2]) * k)
@@ -93,10 +112,13 @@ def _fit_all(S, mask, k, progress, loop=True):
     return [np.real(expm(-(i / n) * L)) @ out[i] for i in range(n)], closure
 
 
-def lock_camera(src, dst, roi=None, progress=None):
+def lock_camera(src, dst, roi=None, progress=None, loop=True, start=None, end=None, src_fps=None):
     """Write a camera-locked copy of src to dst. src is never modified.
     roi: (x, y, w, h) in source pixels, the area used for tracking; None = default_roi (frame minus 10 % border).
     progress: optional callable(int percent 0-100).
+    loop: when True (default), checks loop closure and spreads drift so last->first joins seamlessly.
+    start, end: optional frame range [start, end) to process instead of the whole clip.
+    src_fps: optional frame rate string override (e.g. '30' for GIFs).
     Raises FileNotFoundError (src missing), FileExistsError (dst exists), ValueError (bad roi or dst == src),
     RuntimeError (ffmpeg/ffprobe failure, or the fit is unreliable: message starts with 'STOP:')."""
     if not os.path.isfile(src):
@@ -105,9 +127,15 @@ def lock_camera(src, dst, roi=None, progress=None):
         raise ValueError("dst must differ from src: the source is never overwritten")
     if os.path.exists(dst):
         raise FileExistsError(f"output already exists, not overwriting: {dst}")
+    if (start is None) != (end is None):
+        raise ValueError("start and end must both be set or both omitted")
+    if start is not None and (start < 0 or end <= start):
+        raise ValueError(f"invalid frame range [{start}, {end})")
     report = progress or (lambda p: None)
 
     W, H, fps = _probe(src)
+    if src_fps:
+        fps = str(src_fps)
     if roi is None:
         roi = default_roi(W, H)
     rx, ry, rw, rh = roi
@@ -117,7 +145,7 @@ def lock_camera(src, dst, roi=None, progress=None):
     w = min(960, W)
     h = round(w * H / W)
     k = W / w
-    S = _small_frames(src, w, h)
+    S = _small_frames(src, w, h, start=start, end=end)
     if len(S) < 2:
         raise RuntimeError("video has fewer than 2 frames")
     mask = np.zeros((h, w), np.uint8)
@@ -126,7 +154,7 @@ def lock_camera(src, dst, roi=None, progress=None):
         raise ValueError(f"roi {roi} is too small for the tracking resolution")
 
     report(0)
-    warps, closure = _fit_all(S, mask, k, report, loop=True)
+    warps, closure = _fit_all(S, mask, k, report, loop=loop)
     if closure:
         if abs(np.log(closure[0])) > 0.05 or closure[1] > 0.1 * W:
             raise RuntimeError("STOP: tracking is unreliable (the loop doesn't close) - try a roi over a still background area")
@@ -157,9 +185,12 @@ def lock_camera(src, dst, roi=None, progress=None):
     dec = enc = None
     ok = False
     try:
-        dec = subprocess.Popen(["ffmpeg", "-loglevel", "error", "-i", src, "-vf",
-                                "scale=in_color_matrix=bt709:in_range=tv,format=rgb48le", "-f", "rawvideo", "-"],
-                               stdout=subprocess.PIPE, stderr=dec_err, creationflags=NO_WINDOW)
+        dec_args = ["ffmpeg", "-loglevel", "error", "-i", src]
+        if start is not None and end is not None:
+            dec_args += ["-fps_mode", "passthrough"]
+        dec_args += ["-vf", f"{_select_prefix(start, end)}scale=in_color_matrix=bt709:in_range=tv,format=rgb48le",
+                     "-f", "rawvideo", "-"]
+        dec = subprocess.Popen(dec_args, stdout=subprocess.PIPE, stderr=dec_err, creationflags=NO_WINDOW)
         if min(W, H) < 256:
             codec = ["-c:v", "libx265", "-preset", "medium", "-crf", "15"]
         else:
@@ -223,26 +254,38 @@ def _pick_roi(src):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        sys.exit("usage: python -I lockcam.py <in.mp4> <out.mp4>")
-    src, dst = sys.argv[1], sys.argv[2]
-    if not os.path.isfile(src):
-        sys.exit(f"source video not found: {src}")
-    if os.path.exists(dst):
-        sys.exit(f"output already exists, not overwriting: {dst}")
+    ap = argparse.ArgumentParser(description="Lock the camera on a clip.")
+    ap.add_argument("src")
+    ap.add_argument("dst")
+    ap.add_argument("--auto-roi", action="store_true")
+    ap.add_argument("--start", type=int, default=None)
+    ap.add_argument("--end", type=int, default=None)
+    ap.add_argument("--no-loop", action="store_true")
+    ap.add_argument("--fps", default=None)
+    ns = ap.parse_args()
+    if not os.path.isfile(ns.src):
+        sys.exit(f"source video not found: {ns.src}")
+    if os.path.exists(ns.dst):
+        sys.exit(f"output already exists, not overwriting: {ns.dst}")
     try:
-        roi = _pick_roi(src)
-        if roi is None:
+        roi = None if ns.auto_roi else _pick_roi(ns.src)
+        if not ns.auto_roi and roi is None:
             sys.exit("no box drawn, nothing done")
-        print(f"tracking only inside box {roi[0]},{roi[1]} {roi[2]}x{roi[3]}", flush=True)
-        shown = [-10]
+        if roi is not None:
+            print(f"tracking only inside box {roi[0]},{roi[1]} {roi[2]}x{roi[3]}", flush=True)
+        shown = [-1] if ns.auto_roi else [-10]
 
         def cli_progress(p):
-            if p >= shown[0] + 10 or p == 100:
+            if ns.auto_roi:
+                if p != shown[0]:
+                    shown[0] = p
+                    print(f"PROGRESS {p}", flush=True)
+            elif p >= shown[0] + 10 or p == 100:
                 shown[0] = p
                 print(f"progress {p}%", flush=True)
 
-        lock_camera(src, dst, roi=roi, progress=cli_progress)
+        lock_camera(ns.src, ns.dst, roi=roi, progress=cli_progress, loop=not ns.no_loop,
+                    start=ns.start, end=ns.end, src_fps=ns.fps)
     except (RuntimeError, ValueError, FileNotFoundError, FileExistsError) as e:
         sys.exit(str(e))
-    print(f"written {dst}", flush=True)
+    print(f"written {ns.dst}", flush=True)
