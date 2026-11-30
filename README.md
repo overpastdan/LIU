@@ -104,6 +104,10 @@ The window runs `tools\scripts\smoothgpu.py`. It can also be used directly; see 
 - **Automated scanning:** every push runs a ClamAV antivirus scan, a Bandit Python security scan, GitHub CodeQL analysis, and the Windows unit test suite (see the badges above and the **Actions** / **Security** tabs).
 - **Safe model loading:** weights are downloaded only after confirmation from official GitHub releases over HTTPS, verified against pinned SHA-256 hashes in `tools\scripts\models.py`, and loaded with `weights_only=True` (no pickled code execution).
 
+## Feedback & issues
+
+Bug reports, feature ideas, and general feedback are very welcome — open an issue on [GitHub Issues](https://github.com/overpastdan/LIU/issues). If something fails during a render, pasting the log from the **Details** box helps a lot.
+
 ## License
 
 - The code in this repository is MIT. See `LICENSE`.
