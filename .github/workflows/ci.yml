@@ -1,0 +1,31 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    name: Windows Unit Tests (Python 3.13)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install FFmpeg
+        run: choco install ffmpeg --no-progress -y
+      - name: Install test dependencies (CPU PyTorch)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          python -m pip install numpy opencv-python-headless scipy safetensors spandrel spandrel_extra_arches
+      - name: Run unit tests
+        working-directory: tools/scripts
+        run: python -E -P -m unittest discover -s . -p "test_[!e]*.py" -v

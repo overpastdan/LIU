@@ -100,7 +100,8 @@ def _download(url, dest, expected, is_cancelled=None):
     h = hashlib.sha256()
     ok = False
     try:
-        with urlopen(url, timeout=60) as resp:
+        # Scheme is validated as https above and after redirect.
+        with urlopen(url, timeout=60) as resp:  # nosec B310
             final_url = getattr(resp, "geturl", lambda: url)()
             if urlparse(final_url).scheme != "https":
                 raise RuntimeError(f"refusing non-https redirect: {final_url}")

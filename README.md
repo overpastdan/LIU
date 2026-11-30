@@ -1,5 +1,8 @@
 # LIU: Loop · Interpolate · Upscale
 
+[![Security & Antivirus Scan](https://github.com/overpastdan/LIU/actions/workflows/security.yml/badge.svg)](https://github.com/overpastdan/LIU/actions/workflows/security.yml)
+[![Tests](https://github.com/overpastdan/LIU/actions/workflows/ci.yml/badge.svg)](https://github.com/overpastdan/LIU/actions/workflows/ci.yml)
+
 LIU turns anime clips, videos and GIFs into smoother, sharper videos, and finds seamless loops in them.
 It adds in-between frames with RIFE, can upscale the picture with an AI model, and can lock the camera so a loop
 stays still. The window reads your main monitor's size and refresh rate and uses them as the default output
@@ -91,6 +94,12 @@ Cancel stops a render and deletes the partial file. Closing the window during a 
 ## Command line
 
 The window runs `tools\scripts\smoothgpu.py`. It can also be used directly; see `tools\scripts\README.md`.
+
+## Security
+
+- **No compiled binaries:** every file in this repository is plain-text Python, Batch, or Markdown that you can inspect directly.
+- **Automated scanning:** every push runs a ClamAV antivirus scan, a Bandit Python security scan, GitHub CodeQL analysis, and the Windows unit test suite (see the badges above and the **Actions** / **Security** tabs).
+- **Safe model loading:** weights are downloaded only after confirmation from official GitHub releases over HTTPS, verified against pinned SHA-256 hashes in `tools\scripts\models.py`, and loaded with `weights_only=True` (no pickled code execution).
 
 ## License
 
