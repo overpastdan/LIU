@@ -159,5 +159,50 @@ class CameraLockTests(E2ETest):
         self.assertEqual(size(dst), (64, 64))
 
 
+class WindowFlowTests(E2ETest):
+    """The window itself, hidden: load a clip, find a loop, then press Render with upscale on."""
+
+    def test_render_after_find_with_upscale(self):
+        import time
+        import tkinter as tk
+        import gui
+        if not (os.path.isfile(UPSCALER) and os.path.isfile(RIFE_MODEL)):
+            self.skipTest("model files missing")
+        os.environ["LOCALAPPDATA"] = self.tmp
+        clip = os.path.join(self.tmp, "clip.mp4")
+        self.make_clip(clip, 128)
+        errors = []
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        app = gui.App(root)
+        root.report_callback_exception = lambda exc, val, tb: errors.append(f"{exc.__name__}: {val}")
+        gui.messagebox.askyesno = lambda *a, **k: True
+
+        def pump(seconds, until):
+            end = time.time() + seconds
+            while time.time() < end and not until():
+                root.update()
+                time.sleep(0.02)
+
+        app.welcome_close(False)
+        app.load_source(clip)
+        pump(30, lambda: app.st["total"] > 0)
+        app.on_find()
+        pump(1, lambda: app.st["busy"])
+        pump(120, lambda: not app.st["busy"])
+        self.assertEqual(app.st["kind"], "video")
+        app.folder_var.set(self.tmp)
+        app.name_var.set("window_out")
+        app.up_on_var.set(True)
+        app.depth_var.set("8-bit")
+        app.render_btn.invoke()
+        pump(1, lambda: app.st["busy"])
+        pump(300, lambda: not app.st["busy"])
+        self.assertEqual(errors, [])
+        out = os.path.join(self.tmp, "window_out.mp4")
+        self.assertTrue(os.path.isfile(out), app.status_var.get())
+
+
 if __name__ == "__main__":
     unittest.main()

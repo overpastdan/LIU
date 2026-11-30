@@ -32,6 +32,7 @@ import re
 import threading
 import time
 import tkinter as tk
+import traceback
 from tkinter import filedialog, messagebox, ttk
 
 import config
@@ -155,7 +156,7 @@ class App(TutorialMixin, TimelineMixin):
         self.root.title("LIU")
         self.root.minsize(760, 520)
         self.events = queue.Queue()
-        self.st = {"token": 0, "src": "", "kind": "video", "total": 0, "fps": 0.0, "start": 0, "end": 0, "drag": None,
+        self.st = {"token": 0, "src": "", "kind": "video", "job": None, "total": 0, "fps": 0.0, "start": 0, "end": 0, "drag": None,
               "thumbs": [], "src_img": None, "busy": False,
               "tl_w": 600, "name_user": False, "setting_name": False, "last_prefix": "",
               "pw": PREV_W, "ph": PREV_H, "pal": THEMES["light"],
@@ -479,6 +480,7 @@ class App(TutorialMixin, TimelineMixin):
 
     def _start(self):
         """Theme, key bindings and the timers that run after the window opens."""
+        self.root.report_callback_exception = self.on_callback_error
         self.root.bind("<FocusIn>", self.on_focus_in, add="+")
         self.apply_theme()
         self.st["tut_targets"] = {
@@ -500,6 +502,13 @@ class App(TutorialMixin, TimelineMixin):
         title, text = HELP[key]
         text = re.sub(r"(?<=[.!?])[ \t]+(?=\S)", "\n", text)
         messagebox.showinfo(title, text, parent=self.root)
+
+    def on_callback_error(self, exc, value, tb):
+        """An unexpected error in a button or timer: show it, instead of failing silently under pythonw."""
+        self.log_line("".join(traceback.format_exception(exc, value, tb)).rstrip())
+        self.set_busy(False, "Something went wrong. The Details box has the error.")
+        messagebox.showerror("LIU", f"Something went wrong: {value}\n\nThe Details box has the full error.",
+                             parent=self.root)
 
     def log_line(self, text):
         self.log.configure(state="normal")
@@ -589,7 +598,7 @@ class App(TutorialMixin, TimelineMixin):
     def on_close(self):
         ctl = self.st["ctl"]
         if ctl is not None and not ctl["cancelled"]:
-            question = ("A render is running. Stop it?" if self.st["kind"] == "render"
+            question = ("A render is running. Stop it?" if self.st["job"] == "render"
                         else "A loop search is running. Stop it?")
             if not messagebox.askyesno("LIU", question, parent=self.root):
                 return
@@ -689,7 +698,7 @@ class App(TutorialMixin, TimelineMixin):
         if self.st["busy"] or not self.st["total"]:
             return
         ctl = new_control()
-        self.st["ctl"], self.st["kind"] = ctl, "find"
+        self.st["ctl"], self.st["job"] = ctl, "find"
         self.set_busy(True, "Searching for the best loop... 0%")
         self.find_var.set("Searching for the best loop... 0%")
         threading.Thread(target=run_find, args=(self.events, self.st["token"], self.st["src"], self.st["fps"], ctl), daemon=True).start()
@@ -743,7 +752,7 @@ class App(TutorialMixin, TimelineMixin):
                  f"{'Looping clip' if cfg['loop'] else 'Plain clip'} / {cfg['fps']} fps / "
                  f"frames {display_frame(cfg['start'])} to {cfg['end']}: {src}")
         ctl = new_control()
-        self.st["ctl"], self.st["kind"], self.st["job_since"] = ctl, "render", time.time()
+        self.st["ctl"], self.st["job"], self.st["job_since"] = ctl, "render", time.time()
         self.open_btn.pack_forget()
         self.set_busy(True, "Starting...")
         threading.Thread(target=run_job, args=(self.events, self.st["token"], cfg, ctl), daemon=True).start()
@@ -1057,7 +1066,7 @@ class App(TutorialMixin, TimelineMixin):
             self.tutorial_end()
             return "break"
         ctl = self.st["ctl"]
-        if ctl is not None and not ctl["cancelled"] and self.st["kind"] == "render":
+        if ctl is not None and not ctl["cancelled"] and self.st["job"] == "render":
             if messagebox.askyesno("LIU", "Stop the render?", parent=self.root):
                 self.on_cancel()
             return "break"
